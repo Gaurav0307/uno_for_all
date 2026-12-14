@@ -1,0 +1,450 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { createUnoServer } = require('../server');
+
+function connectClient(port, name) {
+  return new Promise((resolve, reject) => {
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`);
+    const messages = [];
+    const waiters = [];
+
+    ws.addEventListener('message', (ev) => {
+      const msg = JSON.parse(ev.data);
+      const idx = waiters.findIndex((w) => w.predicate(msg));
+      if (idx !== -1) {
+        const [waiter] = waiters.splice(idx, 1);
+        clearTimeout(waiter.timer);
+        waiter.resolve(msg);
+      } else {
+        messages.push(msg);
+      }
+    });
+
+    function waitFor(predicate, timeoutMs = 4000) {
+      const existingIdx = messages.findIndex(predicate);
+      if (existingIdx !== -1) {
+        return Promise.resolve(messages.splice(existingIdx, 1)[0]);
+      }
+      return new Promise((res, rej) => {
+        const timer = setTimeout(() => {
+          const i = waiters.findIndex((w) => w.resolve === res);
+          if (i !== -1) waiters.splice(i, 1);
+          rej(new Error(`Timed out waiting for message (${name})`));
+        }, timeoutMs);
+        waiters.push({ predicate, resolve: res, reject: rej, timer });
+      });
+    }
+
+    function send(type, payload = {}) {
+      ws.send(JSON.stringify({ type, ...payload }));
+    }
+
+    ws.addEventListener('open', () => {
+      send('hello', { name });
+    });
+    ws.addEventListener('error', (err) => reject(err));
+
+    waitFor((m) => m.type === 'welcome').then((welcome) => {
+      resolve({ ws, welcome, send, waitFor, close: () => ws.close() });
+    }, reject);
+  });
+}
+
+test('HTTP health and static index.html are served', async () => {
+  const srv = createUnoServer({ dbPath: ':memory:' });
+  await new Promise((r) => srv.httpServer.listen(0, '127.0.0.1', r));
+  const { port } = srv.httpServer.address();
+
+  try {
+    const healthRes = await fetch(`http://127.0.0.1:${port}/api/health`);
+    assert.equal(healthRes.status, 200);
+    const health = await healthRes.json();
+    assert.equal(health.ok, true);
+
+    const htmlRes = await fetch(`http://127.0.0.1:${port}/`);
+    assert.equal(htmlRes.status, 200);
+    const html = await htmlRes.text();
+    assert.match(html, /UNO/);
+    assert.match(html, /manifest\.json/);
+
+    const manifestRes = await fetch(`http://127.0.0.1:${port}/manifest.json`);
+    assert.equal(manifestRes.status, 200);
+    assert.match(manifestRes.headers.get('content-type') || '', /manifest\+json/);
+    const manifest = await manifestRes.json();
+    assert.equal(manifest.display, 'standalone');
+    assert.ok(Array.isArray(manifest.icons) && manifest.icons.length >= 2);
+
+    const swRes = await fetch(`http://127.0.0.1:${port}/sw.js`);
+    assert.equal(swRes.status, 200);
+    assert.match(swRes.headers.get('cache-control') || '', /no-cache/);
+
+    const iconRes = await fetch(`http://127.0.0.1:${port}/icons/icon-192.png`);
+    assert.equal(iconRes.status, 200);
+    assert.match(iconRes.headers.get('content-type') || '', /image\/png/);
+
+    const lbRes = await fetch(`http://127.0.0.1:${port}/api/leaderboard`);
+    assert.equal(lbRes.status, 200);
+    const lb = await lbRes.json();
+    assert.ok(Array.isArray(lb.entries));
+
+    const engineRes = await fetch(`http://127.0.0.1:${port}/unoEngine.js`);
+    assert.equal(engineRes.status, 200);
+    const engineCode = await engineRes.text();
+    assert.match(engineCode, /UnoEngine/);
+  } finally {
+    await srv.close();
+  }
+});
+
+test('Friend room creation, joining by room ID, room chat, and game start', async () => {
+  const srv = createUnoServer({ dbPath: ':memory:' });
+  await new Promise((r) => srv.httpServer.listen(0, '127.0.0.1', r));
+  const { port } = srv.httpServer.address();
+
+  const alice = await connectClient(port, 'Alice');
+  const bob = await connectClient(port, 'Bob');
+
+  try {
+    alice.send('create_room', { settings: { maxPlayers: 4, isPublic: false } });
+    const createdState = await alice.waitFor((m) => m.type === 'room_state');
+    const roomId = createdState.room.id;
+    assert.equal(roomId.length, 6);
+
+    bob.send('join_room', { roomId });
+    const bobJoined = await bob.waitFor((m) => m.type === 'room_state' && m.room.seats.length === 2);
+    assert.equal(bobJoined.room.id, roomId);
+
+    alice.send('send_chat', { text: 'Hey Bob, ready for UNO?' });
+    const chatEv = await bob.waitFor(
+      (m) => m.type === 'chat_message' && m.message.kind === 'user'
+    );
+    assert.equal(chatEv.message.text, 'Hey Bob, ready for UNO?');
+    assert.equal(chatEv.message.senderName, 'Alice');
+
+    alice.send('start_game');
+    const aliceGame = await alice.waitFor(
+      (m) => m.type === 'room_state' && m.room.status === 'playing'
+    );
+    const bobGame = await bob.waitFor(
+      (m) => m.type === 'room_state' && m.room.status === 'playing'
+    );
+
+    assert.equal(aliceGame.room.game.players.length, 2);
+    assert.equal(bobGame.room.game.players.length, 2);
+    const aliceMe = aliceGame.room.game.players.find((p) => p.id === aliceGame.room.mySeatId);
+    assert.equal(aliceMe.hand.length, 7);
+  } finally {
+    alice.close();
+    bob.close();
+    await srv.close();
+  }
+});
+
+test('Random matchmaking pairs two players into an active match', async () => {
+  const srv = createUnoServer({ dbPath: ':memory:' });
+  await new Promise((r) => srv.httpServer.listen(0, '127.0.0.1', r));
+  const { port } = srv.httpServer.address();
+
+  const p1 = await connectClient(port, 'RandomOne');
+  const p2 = await connectClient(port, 'RandomTwo');
+
+  try {
+    p1.send('join_matchmaking', { preferredSize: 2 });
+    await p1.waitFor((m) => m.type === 'matchmaking_status' && m.inQueue === true);
+
+    p2.send('join_matchmaking', { preferredSize: 2 });
+    const state1 = await p1.waitFor((m) => m.type === 'room_state' && m.room.status === 'playing');
+    const state2 = await p2.waitFor((m) => m.type === 'room_state' && m.room.status === 'playing');
+    assert.equal(state1.room.id, state2.room.id);
+    assert.equal(state1.room.game.players.length, 2);
+  } finally {
+    p1.close();
+    p2.close();
+    await srv.close();
+  }
+});
+
+test('Solo game vs Robots starts immediately and bots respond automatically', async () => {
+  const srv = createUnoServer({ dbPath: ':memory:' });
+  await new Promise((r) => srv.httpServer.listen(0, '127.0.0.1', r));
+  const { port } = srv.httpServer.address();
+
+  const solo = await connectClient(port, 'SoloHero');
+
+  try {
+    solo.send('create_bot_game', { botCount: 2, difficulty: 'smart' });
+    const initial = await solo.waitFor(
+      (m) => m.type === 'room_state' && m.room.status === 'playing'
+    );
+    assert.equal(initial.room.game.players.length, 3);
+    assert.equal(initial.room.game.players.filter((p) => p.isBot).length, 2);
+
+    // Human draws (or passes if drawn card playable) so turn moves to Bot 1
+    solo.send('draw_card');
+    const afterDraw = await solo.waitFor(
+      (m) => m.type === 'room_state' && m.room.game.lastAction.playerId === initial.room.mySeatId
+    );
+    if (afterDraw.room.game.canPass) {
+      solo.send('pass_turn');
+    }
+
+    // Bot 1 should automatically take a turn within ~2s
+    const botMoved = await solo.waitFor(
+      (m) =>
+        m.type === 'room_state' &&
+        m.room.game.lastAction &&
+        m.room.game.lastAction.playerId !== initial.room.mySeatId,
+      3500
+    );
+    assert.ok(botMoved.room.game.turnNumber >= 2);
+  } finally {
+    solo.close();
+    await srv.close();
+  }
+});
+
+test('WebSocket UNO grace timeout automatically adds +2 penalty cards if UNO! button is not pressed', async () => {
+  const srv = createUnoServer({ dbPath: ':memory:' });
+  await new Promise((r) => srv.httpServer.listen(0, '127.0.0.1', r));
+  const { port } = srv.httpServer.address();
+
+  const alice = await connectClient(port, 'Alice');
+  const bob = await connectClient(port, 'Bob');
+
+  try {
+    alice.send('create_room', { settings: { maxPlayers: 2, turnTimeSec: 0 } });
+    const created = await alice.waitFor((m) => m.type === 'room_state');
+    const roomId = created.room.id;
+
+    bob.send('join_room', { roomId });
+    await bob.waitFor((m) => m.type === 'room_state' && m.room.seats.length === 2);
+
+    alice.send('start_game');
+    const started = await alice.waitFor(
+      (m) => m.type === 'room_state' && m.room.status === 'playing'
+    );
+
+    // Manipulate room game state cleanly to test 2 -> 1 card UNO penalty timer end-to-end
+    const room = srv.roomManager.rooms.get(roomId);
+    room.game.rules.unoGraceMs = 350;
+    room.game.discardPile = [{ id: 't1', color: 'red', value: '5' }];
+    room.game.activeColor = 'red';
+    room.game.currentIndex = 0;
+    room.game.players[0].hand = [
+      { id: 'c_play', color: 'red', value: '8' },
+      { id: 'c_last', color: 'red', value: '9' },
+    ];
+
+    alice.send('play_card', { cardId: 'c_play' });
+    const afterPlay = await alice.waitFor(
+      (m) =>
+        m.type === 'room_state' &&
+        m.room.game &&
+        m.room.game.players[0].cardCount === 1 &&
+        m.room.game.players[0].unoVulnerable === true
+    );
+    assert.equal(afterPlay.room.game.canSayUno, true);
+
+    // Do NOT press UNO! Wait for automatic +2 penalty
+    const penalized = await alice.waitFor(
+      (m) =>
+        m.type === 'room_state' &&
+        m.room.game &&
+        m.room.game.lastAction &&
+        m.room.game.lastAction.type === 'uno_penalty' &&
+        m.room.game.players[0].cardCount === 3,
+      2500
+    );
+    assert.equal(penalized.room.game.players[0].cardCount, 3);
+  } finally {
+    alice.close();
+    bob.close();
+    await srv.close();
+  }
+});
+
+test('Spectator mode hides player hands, allows chat, and SQLite leaderboard records wins', async () => {
+  const srv = createUnoServer({ dbPath: ':memory:' });
+  await new Promise((r) => srv.httpServer.listen(0, '127.0.0.1', r));
+  const { port } = srv.httpServer.address();
+
+  const alice = await connectClient(port, 'Alice');
+  const bob = await connectClient(port, 'Bob');
+  const watcher = await connectClient(port, 'Watcher');
+
+  try {
+    alice.send('create_room', { settings: { maxPlayers: 2, turnTimeSec: 0, targetScore: 500 } });
+    const created = await alice.waitFor((m) => m.type === 'room_state');
+    const roomId = created.room.id;
+
+    bob.send('join_room', { roomId });
+    await bob.waitFor((m) => m.type === 'room_state' && m.room.seats.length === 2);
+
+    alice.send('start_game');
+    await alice.waitFor((m) => m.type === 'room_state' && m.room.status === 'playing');
+
+    // Watcher joins an active match -> enters as spectator with hidden hands
+    watcher.send('join_room', { roomId });
+    const specState = await watcher.waitFor(
+      (m) => m.type === 'room_state' && m.room.isSpectator === true
+    );
+    assert.equal(specState.room.isSpectator, true);
+    assert.equal(specState.room.spectators.length, 1);
+    for (const p of specState.room.game.players) {
+      assert.equal(p.hand, undefined);
+    }
+
+    watcher.send('send_chat', { text: 'Cheering from the sidelines!' });
+    const chatEv = await alice.waitFor(
+      (m) => m.type === 'chat_message' && m.message.kind === 'user' && m.message.senderName === 'Watcher'
+    );
+    assert.equal(chatEv.message.text, 'Cheering from the sidelines!');
+
+    // Alice wins the round -> recorded in SQLite leaderboard
+    const room = srv.roomManager.rooms.get(roomId);
+    room.game.discardPile = [{ id: 't1', color: 'red', value: '5' }];
+    room.game.activeColor = 'red';
+    room.game.currentIndex = 0;
+    room.game.players[0].hand = [{ id: 'win_c', color: 'red', value: '9' }];
+    room.game.players[0].saidUno = true;
+    room.game.players[0].unoVulnerable = false;
+
+    alice.send('play_card', { cardId: 'win_c' });
+    const wonState = await alice.waitFor((m) => m.type === 'room_state' && m.room.status === 'finished');
+    assert.ok(wonState.room.seats[0].score > 0);
+
+    alice.send('get_leaderboard');
+    const lbMsg = await alice.waitFor((m) => m.type === 'leaderboard');
+    assert.ok(lbMsg.entries.length >= 1);
+    const aliceEntry = lbMsg.entries.find((e) => e.name === 'Alice');
+    assert.ok(aliceEntry);
+    assert.equal(aliceEntry.wins, 1);
+  } finally {
+    alice.close();
+    bob.close();
+    watcher.close();
+    await srv.close();
+  }
+});
+
+test('Abrupt socket ECONNRESET error does not crash server and cleans up client', async () => {
+  const srv = createUnoServer({ dbPath: ':memory:' });
+  await new Promise((r) => srv.httpServer.listen(0, '127.0.0.1', r));
+  const { port } = srv.httpServer.address();
+
+  const alice = await connectClient(port, 'Alice');
+  try {
+    assert.equal(srv.wss.clients.size, 1);
+    const [serverClient] = Array.from(srv.wss.clients);
+
+    const err = new Error('read ECONNRESET');
+    err.code = 'ECONNRESET';
+    serverClient.socket.destroy(err);
+
+    await new Promise((r) => setTimeout(r, 50));
+    assert.equal(srv.wss.clients.size, 0);
+
+    // Server still responds cleanly
+    const healthRes = await fetch(`http://127.0.0.1:${port}/api/health`);
+    assert.equal(healthRes.status, 200);
+  } finally {
+    alice.close();
+    await srv.close();
+  }
+});
+
+test('Per-IP connection limit rejects excess connections and recovers after close', async () => {
+  const srv = createUnoServer({ dbPath: ':memory:', maxPerIp: 2 });
+  await new Promise((r) => srv.httpServer.listen(0, '127.0.0.1', r));
+  const { port } = srv.httpServer.address();
+
+  const c1 = await connectClient(port, 'Conn1');
+  const c2 = await connectClient(port, 'Conn2');
+  try {
+    assert.equal(srv.wss.clients.size, 2);
+    // 3rd simultaneous connection from 127.0.0.1 must fail handshake (429)
+    await assert.rejects(connectClient(port, 'Conn3'));
+    assert.equal(srv.wss.clients.size, 2);
+
+    // Closing one frees a slot for 127.0.0.1
+    c1.close();
+    await new Promise((r) => setTimeout(r, 40));
+    const c3 = await connectClient(port, 'Conn3');
+    assert.equal(srv.wss.clients.size, 2);
+    c3.close();
+  } finally {
+    c1.close();
+    c2.close();
+    await srv.close();
+  }
+});
+
+test('Per-IP message rate limit and stale session eviction work cleanly', async () => {
+  const srv = createUnoServer({
+    dbPath: ':memory:',
+    sessionTtlMs: 500,
+    maxMessagesPerIpWindow: 3,
+  });
+  await new Promise((r) => srv.httpServer.listen(0, '127.0.0.1', r));
+  const { port } = srv.httpServer.address();
+
+  const c1 = await connectClient(port, 'SpammerA');
+  const c2 = await connectClient(port, 'SpammerB');
+  try {
+    // 3 messages allowed across the IP, 4th triggers rate-limit error
+    c1.send('list_public_rooms');
+    c1.send('list_public_rooms');
+    c2.send('list_public_rooms');
+    c2.send('list_public_rooms');
+    const errMsg = await c2.waitFor((m) => m.type === 'error');
+    assert.match(errMsg.message, /Too many requests/i);
+
+    // Disconnect c1 and verify stale session eviction removes it after TTL while keeping connected c2
+    const c1Token = c1.welcome.token;
+    const c2Token = c2.welcome.token;
+    c1.close();
+    await new Promise((r) => setTimeout(r, 40));
+    assert.ok(srv.roomManager.sessions.has(c1Token));
+
+    // Advance reaper past 500ms TTL
+    srv.roomManager._reapIdleRooms(Date.now() + 1000);
+    assert.equal(srv.roomManager.sessions.has(c1Token), false);
+    assert.equal(srv.roomManager.sessions.has(c2Token), true);
+  } finally {
+    c1.close();
+    c2.close();
+    await srv.close();
+  }
+});
+
+test('Delta chat broadcasts include chat on room entry and omit chat on mid-game state updates', async () => {
+  const srv = createUnoServer({ dbPath: ':memory:' });
+  await new Promise((r) => srv.httpServer.listen(0, '127.0.0.1', r));
+  const { port } = srv.httpServer.address();
+
+  const solo = await connectClient(port, 'DeltaHero');
+  try {
+    solo.send('create_bot_game', { botCount: 1, difficulty: 'smart' });
+    const initial = await solo.waitFor(
+      (m) => m.type === 'room_state' && m.room.status === 'playing'
+    );
+    assert.ok(Array.isArray(initial.room.chat));
+    assert.ok(initial.room.chat.length >= 2);
+
+    // Mid-game action should omit room.chat
+    solo.send('draw_card');
+    const midGame = await solo.waitFor(
+      (m) =>
+        m.type === 'room_state' &&
+        m.room.game &&
+        m.room.game.lastAction &&
+        m.room.game.lastAction.playerId === initial.room.mySeatId
+    );
+    assert.equal(midGame.room.chat, undefined);
+  } finally {
+    solo.close();
+    await srv.close();
+  }
+});

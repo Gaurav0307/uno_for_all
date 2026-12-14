@@ -1,0 +1,514 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#0b3529" />
+  <meta name="description" content="Play UNO live with random players, smart robots, or friends." />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="UNO Arena" />
+  <title>UNO Arena — Multiplayer Card Game</title>
+  <link rel="manifest" href="manifest.json" />
+  <link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png" />
+  <link rel="apple-touch-icon" href="icons/icon-192.png" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body class="theme-emerald">
+  <div id="toast-container" class="toast-container" aria-live="polite"></div>
+  <div id="fx-layer" class="fx-layer" aria-hidden="true"></div>
+  <canvas id="confetti-canvas" class="confetti-canvas" aria-hidden="true"></canvas>
+
+  <!-- ===================== HOME / HUB VIEW ===================== -->
+  <main id="view-home" class="view active">
+    <header class="home-header">
+      <div class="brand">
+        <div class="brand-cards" aria-hidden="true">
+          <span class="mini-card c-red">U</span>
+          <span class="mini-card c-yellow">N</span>
+          <span class="mini-card c-blue">O</span>
+        </div>
+        <div>
+          <h1>UNO <span class="accent">Arena</span></h1>
+          <p class="subtitle">Play live with random players, smart robots, or friends</p>
+        </div>
+      </div>
+
+      <div class="header-actions">
+        <button class="btn btn-accent btn-install" id="btn-install-app" hidden>⬇ Install App</button>
+        <div class="conn-pill" id="conn-status">
+          <span class="dot"></span>
+          <span class="label">Connecting...</span>
+        </div>
+        <button class="icon-btn" id="btn-open-leaderboard" title="Leaderboard" aria-label="Leaderboard">🏆</button>
+        <button class="icon-btn" id="btn-open-rules" title="How to Play" aria-label="How to Play">?</button>
+        <button class="icon-btn" id="btn-mute-home" title="Toggle Sound" aria-label="Toggle Sound">🔊</button>
+      </div>
+    </header>
+
+    <section class="profile-bar card-panel">
+      <div class="profile-avatar-wrap">
+        <button id="btn-cycle-avatar" class="avatar-picker-btn" title="Click to change avatar">🦊</button>
+        <div class="avatar-choices" id="avatar-choices" hidden>
+          <button type="button" data-avatar="🦊">🦊</button>
+          <button type="button" data-avatar="🐼">🐼</button>
+          <button type="button" data-avatar="🦁">🦁</button>
+          <button type="button" data-avatar="🐸">🐸</button>
+          <button type="button" data-avatar="🐙">🐙</button>
+          <button type="button" data-avatar="🦄">🦄</button>
+          <button type="button" data-avatar="🐯">🐯</button>
+          <button type="button" data-avatar="😎">😎</button>
+        </div>
+      </div>
+      <div class="profile-fields">
+        <label for="input-player-name">Your Display Name &amp; Card Style</label>
+        <div class="inline-row profile-inputs-row">
+          <input id="input-player-name" type="text" maxlength="20" placeholder="Enter your nickname..." />
+          <select id="select-cardback" class="cardback-select" title="Card Back Style">
+            <option value="cardback-classic">🔴 Classic Red</option>
+            <option value="cardback-gold">🟡 Midnight Gold</option>
+            <option value="cardback-neon">🟣 Cyber Neon</option>
+          </select>
+          <button id="btn-save-profile" class="btn btn-secondary">Save</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="modes-grid">
+      <!-- Mode 1: Random Players -->
+      <article class="mode-card mode-random card-panel">
+        <div class="mode-badge">🌐 Online</div>
+        <h2>Random Match</h2>
+        <p>Get paired automatically with real players looking for a table right now.</p>
+        <div class="field-group">
+          <label for="select-match-size">Table Size</label>
+          <select id="select-match-size">
+            <option value="any">Any (2–4 Players)</option>
+            <option value="2">2 Players (1v1)</option>
+            <option value="3">3 Players</option>
+            <option value="4">4 Players</option>
+          </select>
+        </div>
+        <button id="btn-find-match" class="btn btn-primary btn-block">Find Random Match</button>
+      </article>
+
+      <!-- Mode 2: Play vs Robot -->
+      <article class="mode-card mode-bot card-panel">
+        <div class="mode-badge">🤖 Solo</div>
+        <h2>Play vs Robots</h2>
+        <p>Jump straight into an instant match against tactical AI opponents.</p>
+        <div class="two-col">
+          <div class="field-group">
+            <label for="select-bot-count">Robots</label>
+            <select id="select-bot-count">
+              <option value="1">1 Robot</option>
+              <option value="2">2 Robots</option>
+              <option value="3" selected>3 Robots</option>
+            </select>
+          </div>
+          <div class="field-group">
+            <label for="select-bot-diff">Difficulty</label>
+            <select id="select-bot-diff">
+              <option value="smart" selected>Smart</option>
+              <option value="casual">Casual</option>
+            </select>
+          </div>
+        </div>
+        <button id="btn-play-bots" class="btn btn-accent btn-block">Start vs Robots</button>
+      </article>
+
+      <!-- Mode 3: Play with Friends -->
+      <article class="mode-card mode-friends card-panel">
+        <div class="mode-badge">🔑 Room ID</div>
+        <h2>Play with Friends</h2>
+        <p>Create a private or public room and share the Room ID, or join a friend's table.</p>
+
+        <div class="join-row">
+          <input id="input-join-code" type="text" maxlength="8" placeholder="ROOM ID (e.g. K7M9P2)" />
+          <button id="btn-join-room" class="btn btn-secondary">Join</button>
+        </div>
+
+        <div class="divider"><span>or create a new room</span></div>
+
+        <div class="two-col">
+          <div class="field-group">
+            <label for="select-create-max">Max Players</label>
+            <select id="select-create-max">
+              <option value="2">2 Players</option>
+              <option value="3">3 Players</option>
+              <option value="4" selected>4 Players</option>
+            </select>
+          </div>
+          <div class="field-group">
+            <label for="select-create-visibility">Visibility</label>
+            <select id="select-create-visibility">
+              <option value="private" selected>Private (ID only)</option>
+              <option value="public">Public (Listed)</option>
+            </select>
+          </div>
+        </div>
+        <button id="btn-create-room" class="btn btn-success btn-block">Create Room</button>
+      </article>
+    </section>
+
+    <!-- Open Public Rooms -->
+    <section class="public-rooms-panel card-panel">
+      <div class="panel-head">
+        <div>
+          <h3>Open Public Rooms</h3>
+          <span class="muted">Join an open lobby waiting for players</span>
+        </div>
+        <button id="btn-refresh-rooms" class="btn btn-ghost">↻ Refresh</button>
+      </div>
+      <div id="public-rooms-list" class="public-rooms-list">
+        <div class="empty-state">No public rooms waiting right now. Create a Public room or start a Random Match!</div>
+      </div>
+    </section>
+  </main>
+
+  <!-- ===================== MATCHMAKING OVERLAY ===================== -->
+  <div id="modal-matchmaking" class="modal" hidden>
+    <div class="modal-card">
+      <div class="spinner-ring"></div>
+      <h3>Searching for Players...</h3>
+      <p id="matchmaking-desc" class="muted">Looking for opponents to join your table.</p>
+      <p class="queue-timer">Elapsed: <strong id="matchmaking-elapsed">0s</strong></p>
+      <div class="modal-actions">
+        <button id="btn-match-fill-bots" class="btn btn-accent">Start Now with Robots</button>
+        <button id="btn-cancel-match" class="btn btn-ghost">Cancel</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===================== WAITING LOBBY VIEW ===================== -->
+  <section id="view-lobby" class="view">
+    <header class="topbar">
+      <div class="topbar-left">
+        <button id="btn-leave-lobby" class="btn btn-ghost">← Back</button>
+        <div class="room-code-pill">
+          <span class="muted">Room ID:</span>
+          <strong id="lobby-room-id">------</strong>
+          <button id="btn-copy-code" class="btn-mini" title="Copy Room ID">Copy ID</button>
+          <button id="btn-copy-link" class="btn-mini" title="Copy Invite Link">Copy Link</button>
+        </div>
+      </div>
+      <div class="topbar-right">
+        <button class="icon-btn" id="btn-mute-lobby" title="Toggle Sound">🔊</button>
+      </div>
+    </header>
+
+    <div class="lobby-layout">
+      <div class="lobby-main card-panel">
+        <div class="panel-head">
+          <div>
+            <h2>Game Lobby</h2>
+            <p class="muted" id="lobby-status-text">Waiting for players to join...</p>
+          </div>
+          <div id="host-bot-controls" class="inline-row">
+            <button id="btn-add-smart-bot" class="btn btn-secondary">+ Add Robot</button>
+          </div>
+        </div>
+
+        <div id="lobby-seats" class="seats-grid"></div>
+
+        <div class="settings-box" id="lobby-settings-box">
+          <h4>Room Rules</h4>
+          <div class="settings-grid">
+            <label class="setting-item">
+              <span>Max Players</span>
+              <select id="lobby-set-max">
+                <option value="2">2</option>
+                <option value="3">3</option>
+                <option value="4">4</option>
+              </select>
+            </label>
+            <label class="setting-item">
+              <span>Cards Each</span>
+              <select id="lobby-set-hand">
+                <option value="5">5</option>
+                <option value="7">7</option>
+                <option value="10">10</option>
+              </select>
+            </label>
+            <label class="setting-item">
+              <span>Turn Timer</span>
+              <select id="lobby-set-timer">
+                <option value="0">Unlimited</option>
+                <option value="15">15s</option>
+                <option value="25">25s</option>
+                <option value="35">35s</option>
+              </select>
+            </label>
+            <label class="setting-item">
+              <span>Match Target</span>
+              <select id="lobby-set-target">
+                <option value="0">Single Round</option>
+                <option value="200">200 pts</option>
+                <option value="500" selected>500 pts</option>
+              </select>
+            </label>
+            <label class="setting-item checkbox-item">
+              <input type="checkbox" id="lobby-set-stacking" />
+              <span>Stack +2 / +4</span>
+            </label>
+            <label class="setting-item checkbox-item">
+              <input type="checkbox" id="lobby-set-challenge" />
+              <span>Challenge +4</span>
+            </label>
+            <label class="setting-item checkbox-item">
+              <input type="checkbox" id="lobby-set-sevenzero" />
+              <span>7-0 Swap/Rotate</span>
+            </label>
+            <label class="setting-item checkbox-item">
+              <input type="checkbox" id="lobby-set-jumpin" />
+              <span>Jump-In</span>
+            </label>
+            <label class="setting-item checkbox-item">
+              <input type="checkbox" id="lobby-set-public" />
+              <span>Public Room</span>
+            </label>
+          </div>
+        </div>
+
+        <div class="lobby-footer">
+          <button id="btn-start-game" class="btn btn-primary btn-lg">Start Game</button>
+          <span id="non-host-wait-msg" class="muted" hidden>Waiting for the host to start the game...</span>
+        </div>
+      </div>
+
+      <!-- Lobby Chat -->
+      <aside class="chat-panel card-panel" id="lobby-chat-panel">
+        <div class="chat-head">
+          <h3>💬 Room Chat</h3>
+        </div>
+        <div class="chat-messages" id="lobby-chat-messages"></div>
+        <form class="chat-form" id="lobby-chat-form">
+          <input id="lobby-chat-input" type="text" maxlength="300" placeholder="Say hello to the room..." autocomplete="off" />
+          <button type="submit" class="btn btn-primary">Send</button>
+        </form>
+      </aside>
+    </div>
+  </section>
+
+  <!-- ===================== ACTIVE GAME VIEW ===================== -->
+  <section id="view-game" class="view">
+    <header class="topbar game-topbar">
+      <div class="topbar-left">
+        <button id="btn-leave-game" class="btn btn-ghost">← Leave</button>
+        <div class="room-code-pill compact">
+          <span>Room</span>
+          <strong id="game-room-id">------</strong>
+          <button id="btn-game-copy-code" class="btn-mini">Copy</button>
+        </div>
+      </div>
+
+      <div class="action-banner" id="game-action-banner">Welcome to UNO Arena!</div>
+
+      <div class="topbar-right">
+        <select id="select-theme" class="theme-select" title="Table Theme">
+          <option value="theme-emerald">Emerald Felt</option>
+          <option value="theme-obsidian">Midnight Slate</option>
+          <option value="theme-crimson">Royal Velvet</option>
+        </select>
+        <button class="icon-btn" id="btn-game-rules" title="Rules">?</button>
+        <button class="icon-btn" id="btn-mute-game" title="Toggle Sound">🔊</button>
+        <button class="btn btn-secondary chat-toggle-btn" id="btn-toggle-chat">
+          💬 Chat <span id="chat-unread-badge" class="unread-badge" hidden>0</span>
+        </button>
+      </div>
+    </header>
+
+    <div class="game-layout">
+      <!-- Felt Tabletop Arena -->
+      <div class="table-arena">
+        <div class="seat-slot seat-top" id="seat-top">
+          <div id="table-status-pill" class="table-status-pill">Welcome to UNO Arena!</div>
+          <div id="opponent-top" class="opponent-slot"></div>
+        </div>
+
+        <div class="seat-slot seat-left" id="opponent-left"></div>
+
+        <div class="table-center">
+          <div id="color-aura" class="color-aura" aria-hidden="true"></div>
+          <div class="direction-ring" id="direction-ring" aria-hidden="true">
+            <svg viewBox="0 0 220 220" class="dir-svg">
+              <circle cx="110" cy="110" r="98" class="dir-track" />
+              <path d="M 110 12 A 98 98 0 0 1 198 68" class="dir-arc" />
+              <polygon points="203,72 190,66 200,56" class="dir-arrow" />
+              <path d="M 110 208 A 98 98 0 0 1 22 152" class="dir-arc" />
+              <polygon points="17,148 30,154 20,164" class="dir-arrow" />
+            </svg>
+          </div>
+
+          <div id="table-callout" class="table-callout" aria-hidden="true"></div>
+
+          <div class="center-piles">
+            <button id="btn-draw-pile" class="draw-pile" title="Draw Card (Shortcut: D)">
+              <span class="draw-stack-layer l2" aria-hidden="true"></span>
+              <span class="draw-stack-layer l1" aria-hidden="true"></span>
+              <div class="uno-card card-back">
+                <div class="card-oval"></div>
+                <span class="card-logo">UNO</span>
+              </div>
+              <span class="pile-count" id="draw-pile-count">0</span>
+              <span class="stack-badge" id="stack-badge" hidden>+0</span>
+            </button>
+
+            <div class="discard-zone">
+              <div id="discard-pile" class="discard-pile"></div>
+              <div class="active-color-pill" id="active-color-pill">
+                <span class="color-swatch"></span>
+                <span class="color-name">RED</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="seat-slot seat-right" id="opponent-right"></div>
+
+        <!-- Bottom Player Dock -->
+        <div class="player-dock" id="player-dock">
+          <div class="dock-header">
+            <div class="my-status" id="my-status-card">
+              <span class="avatar" id="my-avatar">🦊</span>
+              <div>
+                <div class="my-name-row">
+                  <strong id="my-name">You</strong>
+                  <span id="my-turn-badge" class="turn-badge" hidden>YOUR TURN</span>
+                  <span id="my-uno-badge" class="uno-safe-badge" hidden>UNO!</span>
+                </div>
+                <div class="turn-timer-track" id="my-timer-track" hidden>
+                  <div class="turn-timer-fill" id="my-timer-fill"></div>
+                </div>
+              </div>
+            </div>
+
+            <div class="dock-controls">
+              <button id="btn-sort-hand" class="btn btn-secondary" title="Sort your hand by color &amp; value">⇅ Sort</button>
+              <button id="btn-pass-turn" class="btn btn-secondary" hidden>Keep &amp; Pass</button>
+              <button id="btn-say-uno" class="uno-shout-btn" title="Press UNO! when down to your last card (Shortcut: U)">
+                <span class="uno-shout-text">UNO!</span>
+                <span class="uno-countdown" id="uno-countdown" hidden></span>
+              </button>
+            </div>
+          </div>
+
+          <div id="wild4-challenge-bar" class="wild4-challenge-bar" hidden>
+            <span id="wild4-challenge-text">Wild +4 played against you!</span>
+            <div class="inline-row">
+              <button id="btn-accept-wild4" class="btn btn-secondary">Accept +4</button>
+              <button id="btn-challenge-wild4" class="btn btn-accent">⚡ Challenge Bluff!</button>
+            </div>
+          </div>
+
+          <div id="spectator-banner" class="spectator-banner" hidden>
+            <span>👀 You are spectating this table</span>
+            <button id="btn-join-seat" class="btn btn-primary" hidden>Take Open Seat</button>
+          </div>
+
+          <div id="player-hand" class="player-hand" aria-label="Your cards"></div>
+        </div>
+      </div>
+
+      <!-- Docked In-Game Chat Panel -->
+      <aside class="chat-panel game-chat-panel card-panel" id="game-chat-panel">
+        <div class="chat-head">
+          <h3>💬 Table Chat</h3>
+          <button class="icon-btn mobile-only" id="btn-close-chat" aria-label="Close Chat">✕</button>
+        </div>
+
+        <div class="reactions-bar" aria-label="Quick reactions">
+          <button type="button" data-emoji="🔥">🔥</button>
+          <button type="button" data-emoji="😂">😂</button>
+          <button type="button" data-emoji="😱">😱</button>
+          <button type="button" data-emoji="👏">👏</button>
+          <button type="button" data-emoji="💀">💀</button>
+          <button type="button" data-emoji="⚡">⚡</button>
+        </div>
+
+        <div class="chat-messages" id="game-chat-messages"></div>
+
+        <div class="quick-chat-bar" aria-label="Quick chat presets">
+          <button type="button" data-quick="Good luck!">Good luck!</button>
+          <button type="button" data-quick="Nice move!">Nice move!</button>
+          <button type="button" data-quick="Oops!">Oops!</button>
+          <button type="button" data-quick="GG!">GG!</button>
+        </div>
+
+        <form class="chat-form" id="game-chat-form">
+          <input id="game-chat-input" type="text" maxlength="300" placeholder="Type a message..." autocomplete="off" />
+          <button type="submit" class="btn btn-primary">Send</button>
+        </form>
+      </aside>
+    </div>
+  </section>
+
+  <!-- ===================== WILD COLOR PICKER MODAL ===================== -->
+  <div id="modal-color-picker" class="modal" hidden>
+    <div class="modal-card color-picker-card">
+      <h3>Choose Wild Color</h3>
+      <div class="color-wheel-grid">
+        <button class="color-choice c-red" data-color="red">Red</button>
+        <button class="color-choice c-blue" data-color="blue">Blue</button>
+        <button class="color-choice c-green" data-color="green">Green</button>
+        <button class="color-choice c-yellow" data-color="yellow">Yellow</button>
+      </div>
+      <button id="btn-cancel-wild" class="btn btn-ghost">Cancel</button>
+    </div>
+  </div>
+
+  <!-- ===================== VICTORY MODAL ===================== -->
+  <div id="modal-winner" class="modal" hidden>
+    <div class="modal-card winner-card">
+      <div class="trophy">🏆</div>
+      <h2 id="winner-title">Winner!</h2>
+      <p id="winner-subtitle" class="muted"></p>
+      <div id="winner-scoreboard" class="scoreboard"></div>
+      <div class="modal-actions">
+        <button id="btn-rematch" class="btn btn-primary">Play Again</button>
+        <button id="btn-winner-leave" class="btn btn-ghost">Back to Home</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===================== SWAP HANDS MODAL (7-0) ===================== -->
+  <div id="modal-swap-picker" class="modal" hidden>
+    <div class="modal-card">
+      <h3>Choose Player to Swap Hands With</h3>
+      <p class="muted">You played a 7 under the 7-0 rule!</p>
+      <div id="swap-targets-list" class="swap-targets-list"></div>
+      <button id="btn-cancel-swap" class="btn btn-ghost">Cancel</button>
+    </div>
+  </div>
+
+  <!-- ===================== LEADERBOARD MODAL ===================== -->
+  <div id="modal-leaderboard" class="modal" hidden>
+    <div class="modal-card leaderboard-card">
+      <h3>🏆 UNO Arena Leaderboard</h3>
+      <div id="my-stats-summary" class="my-stats-summary"></div>
+      <div id="leaderboard-list" class="scoreboard"></div>
+      <button id="btn-close-leaderboard" class="btn btn-primary">Close</button>
+    </div>
+  </div>
+
+  <!-- ===================== RULES MODAL ===================== -->
+  <div id="modal-rules" class="modal" hidden>
+    <div class="modal-card rules-card">
+      <h3>How to Play UNO Arena</h3>
+      <ul class="rules-list">
+        <li><strong>Match Cards:</strong> Play a card matching the active <strong>color</strong>, <strong>number</strong>, or <strong>symbol</strong>, or play any <strong>Wild / Wild +4</strong>.</li>
+        <li><strong>UNO! Button (+2 Penalty):</strong> Press <strong>UNO!</strong> when you have <strong>2 cards</strong> (before playing) or within 5s of hitting your <strong>last card</strong>, or take <strong>+2 penalty cards</strong>!</li>
+        <li><strong>Wild +4 Challenge:</strong> When enabled, challenge an incoming Wild +4 if you think they had a matching color (+4 back to them if guilty, +6 to you if legal).</li>
+        <li><strong>7-0 &amp; Jump-In:</strong> Optional room rules where <strong>7</strong> swaps hands, <strong>0</strong> rotates all hands, and exact duplicate cards (highlighted in cyan) can <strong>Jump-In</strong> out of turn!</li>
+        <li><strong>Offline Solo Mode:</strong> Play vs Robots anytime even when disconnected.</li>
+        <li><strong>Shortcuts:</strong> Press <kbd>U</kbd> for UNO! and <kbd>D</kbd> to draw.</li>
+      </ul>
+      <button id="btn-close-rules" class="btn btn-primary">Got It</button>
+    </div>
+  </div>
+
+  <script src="/unoEngine.js"></script>
+  <script src="sound.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
