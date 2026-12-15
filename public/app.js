@@ -437,6 +437,7 @@
 
     state.offlineRoom = {
       id: 'OFFLINE',
+      mode: 'bots',
       hostId: 'local_me',
       mySeatId: 'local_me',
       isSpectator: false,
@@ -1323,7 +1324,18 @@
       if (state.discardTrail.length > 2) state.discardTrail.shift();
     }
 
+    const showRoomId = (room.mode || 'friends') === 'friends';
+    $('game-room-pill').hidden = !showRoomId;
     $('game-room-id').textContent = room.id;
+    const modePill = $('game-mode-pill');
+    modePill.hidden = showRoomId;
+    if (!showRoomId) {
+      modePill.textContent = state.offlineMode
+        ? '📴 Offline Solo'
+        : room.mode === 'bots'
+        ? '🤖 vs Robots'
+        : '🌐 Random Match';
+    }
     const actionText = game.lastAction ? game.lastAction.text : '';
     $('game-action-banner').textContent = actionText;
     $('table-status-pill').textContent = actionText;
@@ -1737,7 +1749,15 @@
     }
 
     const targetTxt = room.settings.targetScore > 0 ? ` • Target: ${room.settings.targetScore} pts` : '';
-    $('winner-subtitle').textContent = `Room ${room.id}${targetTxt}`;
+    const modeLabel =
+      (room.mode || 'friends') === 'friends'
+        ? `Room ${room.id}`
+        : state.offlineMode
+        ? 'Offline Solo'
+        : room.mode === 'bots'
+        ? 'Play vs Robots'
+        : 'Random Match';
+    $('winner-subtitle').textContent = `${modeLabel}${targetTxt}`;
 
     const board = $('winner-scoreboard');
     board.textContent = '';

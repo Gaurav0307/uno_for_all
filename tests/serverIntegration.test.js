@@ -111,6 +111,7 @@ test('Friend room creation, joining by room ID, room chat, and game start', asyn
     const createdState = await alice.waitFor((m) => m.type === 'room_state');
     const roomId = createdState.room.id;
     assert.equal(roomId.length, 6);
+    assert.equal(createdState.room.mode, 'friends');
 
     bob.send('join_room', { roomId });
     const bobJoined = await bob.waitFor((m) => m.type === 'room_state' && m.room.seats.length === 2);
@@ -158,6 +159,7 @@ test('Random matchmaking pairs two players into an active match', async () => {
     const state1 = await p1.waitFor((m) => m.type === 'room_state' && m.room.status === 'playing');
     const state2 = await p2.waitFor((m) => m.type === 'room_state' && m.room.status === 'playing');
     assert.equal(state1.room.id, state2.room.id);
+    assert.equal(state1.room.mode, 'random');
     assert.equal(state1.room.game.players.length, 2);
   } finally {
     p1.close();
@@ -178,6 +180,7 @@ test('Solo game vs Robots starts immediately and bots respond automatically', as
     const initial = await solo.waitFor(
       (m) => m.type === 'room_state' && m.room.status === 'playing'
     );
+    assert.equal(initial.room.mode, 'bots');
     assert.equal(initial.room.game.players.length, 3);
     assert.equal(initial.room.game.players.filter((p) => p.isBot).length, 2);
 
@@ -431,7 +434,7 @@ test('Delta chat broadcasts include chat on room entry and omit chat on mid-game
       (m) => m.type === 'room_state' && m.room.status === 'playing'
     );
     assert.ok(Array.isArray(initial.room.chat));
-    assert.ok(initial.room.chat.length >= 2);
+    assert.ok(initial.room.chat.length >= 1);
 
     // Mid-game action should omit room.chat
     solo.send('draw_card');

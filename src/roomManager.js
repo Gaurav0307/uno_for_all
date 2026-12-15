@@ -386,7 +386,7 @@ class RoomManager {
         }
         this._leaveCurrentRoom(session);
         this._removeFromQueue(session.token);
-        const room = this._createRoom(session, msg.settings || {});
+        const room = this._createRoom(session, msg.settings || {}, 'friends');
         this._broadcastRoomState(room, null, true);
         this._broadcastPublicRooms();
         break;
@@ -404,11 +404,15 @@ class RoomManager {
         this._removeFromQueue(session.token);
         const botCount = Math.min(3, Math.max(1, Number(msg.botCount) || 3));
         const difficulty = msg.difficulty === 'casual' ? 'casual' : 'smart';
-        const room = this._createRoom(session, {
-          ...(msg.settings || {}),
-          isPublic: false,
-          maxPlayers: botCount + 1,
-        });
+        const room = this._createRoom(
+          session,
+          {
+            ...(msg.settings || {}),
+            isPublic: false,
+            maxPlayers: botCount + 1,
+          },
+          'bots'
+        );
         for (let i = 0; i < botCount; i++) {
           this._addBotToRoom(room, difficulty);
         }
@@ -533,11 +537,15 @@ class RoomManager {
         if (!entry) return;
         this._removeFromQueue(session.token);
         const targetCount = entry.preferredSize === 'any' ? 4 : entry.preferredSize;
-        const room = this._createRoom(session, {
-          isPublic: false,
-          maxPlayers: targetCount,
-          turnTimeSec: 25,
-        });
+        const room = this._createRoom(
+          session,
+          {
+            isPublic: false,
+            maxPlayers: targetCount,
+            turnTimeSec: 25,
+          },
+          'random'
+        );
         while (room.seats.length < targetCount) {
           this._addBotToRoom(room, 'smart');
         }
@@ -795,7 +803,7 @@ class RoomManager {
     };
   }
 
-  _createRoom(hostSession, rawSettings = {}) {
+  _createRoom(hostSession, rawSettings = {}, mode = 'friends') {
     let id = generateRoomId();
     while (this.rooms.has(id)) id = generateRoomId();
 
@@ -803,6 +811,7 @@ class RoomManager {
     const now = Date.now();
     const room = {
       id,
+      mode,
       hostId: hostSeat.id,
       status: 'waiting',
       settings: {
@@ -835,7 +844,9 @@ class RoomManager {
 
     this.rooms.set(id, room);
     hostSession.roomId = id;
-    this._addSystemChat(room, `${hostSeat.name} created room ${id}.`);
+    if (mode === 'friends') {
+      this._addSystemChat(room, `${hostSeat.name} created room ${id}.`);
+    }
     return room;
   }
 
@@ -1188,11 +1199,15 @@ class RoomManager {
     for (const e of entries) this._removeFromQueue(e.token);
 
     const [host, ...others] = sessions;
-    const room = this._createRoom(host, {
-      isPublic: false,
-      maxPlayers: sessions.length,
-      turnTimeSec: 25,
-    });
+    const room = this._createRoom(
+      host,
+      {
+        isPublic: false,
+        maxPlayers: sessions.length,
+        turnTimeSec: 25,
+      },
+      'random'
+    );
     for (const s of others) {
       const seat = this._makeHumanSeat(s);
       room.seats.push(seat);
@@ -1233,6 +1248,7 @@ class RoomManager {
   _buildRoomPayload(room, viewerSeatId, isSpectator, soundCue, includeChat = false) {
     const roomPayload = {
       id: room.id,
+      mode: room.mode || 'friends',
       hostId: room.hostId,
       mySeatId: viewerSeatId,
       isSpectator,

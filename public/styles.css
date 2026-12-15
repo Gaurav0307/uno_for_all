@@ -639,6 +639,20 @@ body.cardback-neon .seat-card-back::before {
   color: var(--uno-yellow);
 }
 
+.mode-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: var(--text-main);
+  white-space: nowrap;
+}
+
 /* ---------- Lobby View (Mobile First) ---------- */
 .lobby-layout {
   width: 100%;
