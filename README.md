@@ -4,14 +4,14 @@
 
 # 🎴 UNO Arena
 
-**A zero-dependency, mobile-first multiplayer UNO Progressive Web App built with Node.js & WebSockets.**
+**A mobile-first multiplayer UNO Progressive Web App with both a zero-dependency Node.js backend and a single-binary Go backend.**
 
-Play live with random players, smart AI bots, or friends via Room ID — complete with 4-sided tabletop animations, in-room chat, UNO! callout penalties, house rules, SQLite leaderboards, and offline solo practice.
+Play live with random players, smart AI bots, or friends via Room ID — complete with 4-sided tabletop animations, in-room chat, UNO! callout penalties, house rules, SQLite leaderboards, and offline solo practice. Run via **Node.js** or compile a **standalone Go executable** (`CGO_ENABLED=0`) with all frontend assets embedded.
 
 ![Node.js](https://img.shields.io/badge/Node.js-22%2B-339933?logo=node.js&logoColor=white)
-![Dependencies](https://img.shields.io/badge/Dependencies-Zero-blue)
+![Go](https://img.shields.io/badge/Go-1.26%2B%20Single%20Binary-00ADD8?logo=go&logoColor=white)
 ![PWA](https://img.shields.io/badge/PWA-Installable%20%26%20Offline%20Solo-5A0FC8)
-![Tests](https://img.shields.io/badge/Tests-22%20Passing-brightgreen)
+![Tests](https://img.shields.io/badge/Tests-22%20Node%20%2B%2022%20Go%20Passing-brightgreen)
 ![License](https://img.shields.io/badge/License-MIT-yellow)
 
 </div>
@@ -43,39 +43,66 @@ Play live with random players, smart AI bots, or friends via Room ID — complet
 
 ### 💬 Real-Time Chat & Persistence
 - **Table & Lobby Chat**: Live room chat with system game alerts, emoji reactions (`🔥 😂 😱 👏 💀 ⚡`), and one-tap quick-chat presets (`Good luck!`, `Nice move!`, `Oops!`, `GG!`).
-- **SQLite Leaderboard**: Persists player wins, games played, UNO catches, and total points via Node's built-in `node:sqlite`.
+- **SQLite Leaderboard**: Persists player wins, games played, UNO catches, and total points in `data/uno_stats.db` (via Node's built-in `node:sqlite` or pure-Go `modernc.org/sqlite`).
 - **PWA & Offline Support**: Installable app manifest, custom PNG/SVG icons, service worker app-shell caching, and client-side offline solo play powered by the shared UMD `unoEngine.js`.
 
 ---
 
 ## 🚀 Quick Start
 
-### Prerequisites
-- **Node.js `v22.0.0+`** (uses built-in `node:sqlite` and `node:test`, with zero external npm dependencies).
+### Option A: Single-Binary Go Edition (`golang/`)
+Runs from a single self-contained binary with all `public/` UI assets, PWA files, and `unoEngine.js` embedded inside via `//go:embed`.
 
-### Run Locally
+**Prerequisites**: Go `1.26+` (no Cgo or GCC required).
+
 ```bash
-git clone <your-repo-url>
-cd uno_for_all
+cd golang
+go build -ldflags="-s -w" -o uno-server ./cmd/server
+./uno-server
+```
+Or cross-compile / force pure-Go static binary:
+```bash
+cd golang
+CGO_ENABLED=0 go build -ldflags="-s -w" -o uno-server ./cmd/server
+```
+If you modify files in root `public/` or `src/unoEngine.js`, re-sync the embedded assets before rebuilding:
+```bash
+cd golang
+go generate .
+CGO_ENABLED=0 go build -ldflags="-s -w" -o uno-server ./cmd/server
+```
+
+Run Go tests:
+```bash
+cd golang
+CGO_ENABLED=0 go test ./...
+```
+
+### Option B: Node.js Edition (`v22.0.0+`)
+Uses Node's built-in `http`, `node:sqlite`, and `node:test` with zero external npm packages.
+
+```bash
 npm start
 ```
-Open `http://localhost:3000` in your browser (open multiple tabs or devices on your LAN to test multiplayer rooms).
-
-### Run Tests
+Run Node.js tests:
 ```bash
 npm test
 ```
-Runs all **22** unit and WebSocket integration tests covering the UNO rules engine, UNO! timeout penalties, Wild +4 challenges, 7-0, Jump-In, matchmaking, friend rooms, spectator mode, SQLite leaderboard, `ECONNRESET` handling, per-IP connection/rate limits, stale session eviction, and delta chat broadcasts.
+
+Both servers listen on `http://localhost:3000` by default and run the same **22** unit and WebSocket integration test scenarios covering the UNO rules engine, UNO! timeout penalties, Wild +4 challenges, 7-0, Jump-In, matchmaking, friend rooms, spectator mode, SQLite leaderboard, abrupt socket close handling, per-IP connection/rate limits, stale session eviction, and delta chat broadcasts.
 
 ---
 
 ## ⚙️ Configuration
 
-| Environment Variable | Default | Description |
-| :--- | :--- | :--- |
-| `PORT` | `3000` | HTTP & WebSocket server port |
-| `HOST` | `0.0.0.0` | Network interface to bind |
-| `TRUST_PROXY` | `0` | Set to `1` behind a reverse proxy (NGINX / Cloudflare) to read `X-Forwarded-For` for per-IP limits |
+| Environment Variable | Go CLI Flag | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `PORT` | `-port` | `3000` | HTTP & WebSocket server port |
+| `HOST` | `-host` | `0.0.0.0` | Network interface to bind |
+| `UNO_DB_PATH` | `-db` | `data/uno_stats.db` | SQLite database file path (Go uses `-db` or `UNO_DB_PATH`) |
+| `TRUST_PROXY` | `-trust-proxy` | `0` / `false` | Set to `1` / `-trust-proxy` behind a reverse proxy (NGINX / Cloudflare) to read `X-Forwarded-For` for per-IP limits |
+| — | `-max-clients` | `2000` | Maximum concurrent WebSocket connections (Go server flag) |
+| — | `-max-per-ip` | `25` | Maximum concurrent WebSocket connections per IP (Go server flag) |
 
 ---
 
@@ -94,13 +121,25 @@ Runs all **22** unit and WebSocket integration tests covering the UNO rules engi
 
 ```text
 uno_for_all/
-├── server.js                 # HTTP static server, /api/* endpoints, & WebSocket setup
-├── package.json              # Scripts (npm start, npm test)
+├── server.js                 # Node.js HTTP static server, /api/* endpoints, & WebSocket setup
+├── package.json              # Node scripts (npm start, npm test)
 ├── src/
 │   ├── unoEngine.js          # UMD 108-card UNO engine & bot AI (shared with offline PWA)
 │   ├── roomManager.js        # Rooms, matchmaking, spectators, timers, rate limits, delta chat
 │   ├── ws.js                 # Zero-dependency RFC 6455 WebSocket server & per-IP limits
 │   └── statsStore.js         # SQLite leaderboard & player stats persistence
+├── golang/
+│   ├── go.mod                # Go module definition (uses modernc.org/sqlite & google/uuid)
+│   ├── assets.go             # //go:embed bundle for public/ and unoEngine.js
+│   ├── gen_assets.go         # Syncs ../public and ../src/unoEngine.js into golang/assets/
+│   ├── assets/               # Embedded copy of frontend assets & unoEngine.js
+│   ├── cmd/server/main.go    # Standalone Go server binary entrypoint & CLI flags
+│   └── internal/
+│       ├── uno/              # Go port of the UNO rules engine, bot AI, & unit tests
+│       ├── rooms/            # Thread-safe RoomManager, matchmaking, timers, & rate limits
+│       ├── ws/               # Stdlib RFC 6455 WebSocket server, IP limits, & heartbeats
+│       ├── store/            # Pure-Go SQLite persistence (data/uno_stats.db)
+│       └── server/           # HTTP handlers, embedded SPA server, & integration tests
 ├── public/
 │   ├── index.html            # Mobile-first SPA views & modals
 │   ├── styles.css            # Mobile-first responsive CSS, themes, card backs, & animations
@@ -110,8 +149,8 @@ uno_for_all/
 │   ├── sw.js                 # Service Worker (app shell + offline fallback)
 │   └── icons/                # App icons (SVG, 192px/512px PNG, maskable PNG)
 └── tests/
-    ├── unoEngine.test.js     # Core rules, UNO penalties, +4 challenge, 7-0, Jump-In tests
-    └── serverIntegration.test.js # Live HTTP, WS, matchmaking, spectator, & scaling tests
+    ├── unoEngine.test.js     # Node unit tests (rules, UNO penalties, +4 challenge, 7-0, Jump-In)
+    └── serverIntegration.test.js # Node HTTP, WS, matchmaking, spectator, & scaling tests
 ```
 
 ---

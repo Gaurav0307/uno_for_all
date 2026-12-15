@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="35%" r="70%">
+      <stop offset="0%" stop-color="#145844"/>
+      <stop offset="100%" stop-color="#051410"/>
+    </radialGradient>
+    <linearGradient id="cardRed" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#ff3b4e"/>
+      <stop offset="100%" stop-color="#b80c24"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="108" fill="url(#bg)"/>
+  <g transform="translate(256 256) rotate(-14)">
+    <rect x="-126" y="-182" width="252" height="364" rx="34" fill="#141824" stroke="#ffffff" stroke-width="18"/>
+    <ellipse cx="0" cy="0" rx="102" ry="152" transform="rotate(20)" fill="url(#cardRed)" stroke="#ffffff" stroke-width="10"/>
+    <text x="0" y="28" text-anchor="middle" font-family="Arial Black, Impact, sans-serif" font-weight="900" font-size="94" fill="#facc15" stroke="#111827" stroke-width="6">UNO</text>
+  </g>
+</svg>
