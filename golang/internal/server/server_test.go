@@ -825,3 +825,149 @@ func TestDeltaChatBroadcastsOmitMidGameChat(t *testing.T) {
 		t.Fatal("expected room.chat to be omitted on mid-game state updates")
 	}
 }
+
+
+func TestDiagnosticsBotTakeoverVoteRematchAndStreaksSync(t *testing.T) {
+	srv, addr := startTestServer(t, Options{})
+
+	// 1. Diagnostics in /api/health
+	resp, err := http.Get("http://" + addr + "/api/health")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var health map[string]any
+	_ = json.NewDecoder(resp.Body).Decode(&health)
+	_ = resp.Body.Close()
+	if health["engine"] != "go" || health["roomsByMode"] == nil {
+		t.Fatalf("unexpected health diagnostics: %v", health)
+	}
+
+	// 2. Random matchmaking -> vote rematch -> streaks & sync code restore
+	p1, w1, err := dialTestWS(addr, "AceGo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p1.close()
+	p2, _, err := dialTestWS(addr, "BetaGo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p2.close()
+
+	_ = p1.send("join_matchmaking", map[string]any{"preferredSize": 2})
+	_ = p2.send("join_matchmaking", map[string]any{"preferredSize": 2})
+	m1, err := p1.waitFor(func(m map[string]any) bool {
+		return m["type"] == "room_state" && mapField(m, "room")["status"] == "playing"
+	}, 3*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = p2.waitFor(func(m map[string]any) bool {
+		return m["type"] == "room_state" && mapField(m, "room")["status"] == "playing"
+	}, 3*time.Second)
+	randRoomID := mapField(m1, "room")["id"].(string)
+
+	srv.RoomManager.WithRoom(randRoomID, func(r *rooms.Room) {
+		r.Game.DiscardPile = []uno.Card{{ID: "top1", Color: "red", Value: "5"}}
+		r.Game.ActiveColor = "red"
+		r.Game.CurrentIndex = 0
+		r.Game.Players[0].Hand = []uno.Card{
+			{ID: "d2", Color: "red", Value: "draw2"},
+			{ID: "win1", Color: "blue", Value: "draw2"},
+		}
+	})
+	_ = p1.send("play_card", map[string]any{"cardId": "d2"})
+	_, _ = p1.waitFor(func(m map[string]any) bool {
+		g := mapField(m, "room", "game")
+		return g != nil && int(g["pendingDrawCount"].(float64)) == 2
+	}, 3*time.Second)
+
+	srv.RoomManager.WithRoom(randRoomID, func(r *rooms.Room) {
+		r.Game.CurrentIndex = 0
+		r.Game.PendingDrawCount = 0
+		r.Game.Players[0].Hand = []uno.Card{{ID: "win1", Color: "red", Value: "9"}}
+		r.Game.Players[0].SaidUno = true
+		r.Game.Players[0].UnoVulnerable = false
+	})
+	_ = p1.send("play_card", map[string]any{"cardId": "win1"})
+	_, _ = p1.waitFor(func(m map[string]any) bool {
+		return m["type"] == "room_state" && mapField(m, "room")["status"] == "finished"
+	}, 3*time.Second)
+
+	_ = p1.send("rematch", nil)
+	voted, err := p2.waitFor(func(m map[string]any) bool {
+		if m["type"] != "room_state" {
+			return false
+		}
+		votes, _ := mapField(m, "room")["rematchVotes"].([]any)
+		return len(votes) == 1
+	}, 3*time.Second)
+	if err != nil || mapField(voted, "room")["status"] != "finished" {
+		t.Fatalf("expected 1st vote to wait in finished state: %v", err)
+	}
+
+	_ = p2.send("rematch", nil)
+	if _, err := p1.waitFor(func(m map[string]any) bool {
+		return m["type"] == "room_state" && mapField(m, "room")["status"] == "playing"
+	}, 3*time.Second); err != nil {
+		t.Fatalf("expected 2nd vote to restart match: %v", err)
+	}
+
+	// 3. Mid-game spectator takeover of a bot seat
+	_ = p1.send("leave_room", nil)
+	_, _ = p1.waitFor(func(m map[string]any) bool { return m["type"] == "left_room" }, 3*time.Second)
+	_ = p1.send("create_room", map[string]any{"settings": map[string]any{"maxPlayers": 3, "isPublic": false}})
+	fc, _ := p1.waitFor(func(m map[string]any) bool {
+		return m["type"] == "room_state" && mapField(m, "room")["mode"] == "friends" && mapField(m, "room")["status"] == "waiting"
+	}, 3*time.Second)
+	friendID := mapField(fc, "room")["id"].(string)
+	_ = p1.send("add_bot", map[string]any{"difficulty": "smart"})
+	_ = p1.send("add_bot", map[string]any{"difficulty": "smart"})
+	_, _ = p1.waitFor(func(m map[string]any) bool {
+		return m["type"] == "room_state" && len(mapField(m, "room")["seats"].([]any)) == 3
+	}, 3*time.Second)
+	_ = p1.send("start_game", nil)
+	_, _ = p1.waitFor(func(m map[string]any) bool {
+		return m["type"] == "room_state" && mapField(m, "room")["status"] == "playing"
+	}, 3*time.Second)
+
+	watcher, _, err := dialTestWS(addr, "LateFriend")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer watcher.close()
+	_ = watcher.send("join_room", map[string]any{"roomId": friendID})
+	_, _ = watcher.waitFor(func(m map[string]any) bool {
+		return m["type"] == "room_state" && mapField(m, "room")["isSpectator"] == true
+	}, 3*time.Second)
+	_ = watcher.send("join_seat", nil)
+	taken, err := watcher.waitFor(func(m map[string]any) bool {
+		return m["type"] == "room_state" && mapField(m, "room")["isSpectator"] == false
+	}, 3*time.Second)
+	if err != nil {
+		t.Fatalf("failed bot seat takeover: %v", err)
+	}
+	if len(mapField(taken, "room")["spectators"].([]any)) != 0 {
+		t.Fatal("expected spectators to be empty after seat takeover")
+	}
+
+	// 4. Streaks & sync code restore
+	p1Token := w1["token"].(string)
+	stats := srv.StatsStore.GetPlayerStats(p1Token)
+	if stats == nil || stats.Wins != 1 || stats.CurrentStreak != 1 || stats.BestStreak != 1 || stats.BiggestStack < 2 {
+		t.Fatalf("unexpected persisted stats: %+v", stats)
+	}
+
+	fresh, _, err := dialTestWS(addr, "NewDevice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer fresh.close()
+	_ = fresh.send("switch_token", map[string]any{"token": p1Token})
+	restored, err := fresh.waitFor(func(m map[string]any) bool {
+		return m["type"] == "welcome" && m["restored"] == true
+	}, 3*time.Second)
+	if err != nil || restored["token"] != p1Token {
+		t.Fatalf("failed to restore token: %v", err)
+	}
+}

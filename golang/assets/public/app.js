@@ -28,6 +28,8 @@
     matchmakingStart: 0,
     unreadChat: 0,
     chatDrawerOpen: false,
+    historyOpen: false,
+    myStats: null,
     pendingRoomFromUrl: new URLSearchParams(window.location.search).get('room') || '',
     prevGame: null,
     discardTrail: [],
@@ -74,13 +76,21 @@
   }
 
   function applyTheme(themeName) {
-    const valid = ['theme-emerald', 'theme-obsidian', 'theme-crimson'];
+    const labels = {
+      'theme-emerald': 'Emerald Felt',
+      'theme-obsidian': 'Midnight Slate',
+      'theme-crimson': 'Royal Velvet',
+    };
+    const valid = Object.keys(labels);
     const theme = valid.includes(themeName) ? themeName : 'theme-emerald';
     document.body.classList.remove(...valid);
     document.body.classList.add(theme);
     localStorage.setItem(THEME_KEY, theme);
-    const sel = $('select-theme');
-    if (sel) sel.value = theme;
+    const labelEl = $('theme-label');
+    if (labelEl) labelEl.textContent = labels[theme];
+    document.querySelectorAll('#theme-menu button[data-theme]').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.theme === theme);
+    });
   }
 
   function applyCardBack(styleName) {
@@ -163,9 +173,27 @@
       case 'welcome': {
         state.token = msg.token;
         localStorage.setItem(TOKEN_KEY, state.token);
+        if ($('sync-code-display')) {
+          $('sync-code-display').value = state.token || '';
+        }
         if (msg.profile) {
           state.profile = msg.profile;
+          localStorage.setItem(NAME_KEY, state.profile.name);
+          localStorage.setItem(AVATAR_KEY, state.profile.avatar);
           syncProfileUI();
+        }
+        if (msg.myStats !== undefined) {
+          state.myStats = msg.myStats;
+        }
+        if (msg.restored !== undefined) {
+          if (msg.restored) {
+            showToast('Stats & profile restored from Sync Code!', 'success');
+          } else {
+            showToast('Sync Code applied (no prior stats on this server yet).', 'info');
+          }
+          if (!$('modal-leaderboard').hidden) {
+            send('get_leaderboard');
+          }
         }
         state.publicRooms = msg.publicRooms || [];
         renderPublicRooms();
@@ -254,6 +282,8 @@
         state.prevGame = null;
         state.discardTrail = [];
         state.knownHandIds = new Set();
+        state.historyOpen = false;
+        $('turn-history-popover').hidden = true;
         $('modal-winner').hidden = true;
         $('modal-color-picker').hidden = true;
         $('modal-swap-picker').hidden = true;
@@ -360,13 +390,21 @@
 
   function renderLeaderboardModal(entries, myStats) {
     $('modal-leaderboard').hidden = false;
+    if (myStats) state.myStats = myStats;
+    const stats = myStats || state.myStats;
     const summaryEl = $('my-stats-summary');
-    if (myStats) {
-      summaryEl.hidden = false;
-      summaryEl.textContent = `Your Stats: ${myStats.wins} Wins • ${myStats.games_played} Games • ${myStats.uno_catches} UNO Catches • ${myStats.total_points} Total Pts`;
+    summaryEl.hidden = false;
+    if (stats) {
+      summaryEl.textContent =
+        `Your Stats: ${stats.wins}W / ${stats.games_played}G • ` +
+        `🔥 Streak ${stats.current_streak || 0} (Best ${stats.best_streak || 0}) • ` +
+        `💥 Max Stack +${stats.biggest_stack || 0} • ${stats.total_points} Pts`;
     } else {
-      summaryEl.hidden = false;
       summaryEl.textContent = 'Play a round to record your stats on the leaderboard!';
+    }
+    const syncEl = $('sync-code-display');
+    if (syncEl) {
+      syncEl.value = state.token || '';
     }
 
     const listEl = $('leaderboard-list');
@@ -383,7 +421,8 @@
       const row = document.createElement('div');
       row.className = `score-row ${idx === 0 ? 'winner' : ''}`;
       const left = document.createElement('div');
-      left.textContent = `#${idx + 1} ${e.avatar} ${e.name}`;
+      const streakBadge = (e.best_streak || 0) >= 2 ? ` 🔥${e.best_streak}` : '';
+      left.textContent = `#${idx + 1} ${e.avatar} ${e.name}${streakBadge}`;
       const right = document.createElement('strong');
       right.textContent = `${e.wins}W / ${e.games_played}G • ${e.total_points} pts`;
       row.appendChild(left);
@@ -760,6 +799,7 @@
     const challengeCb = $('lobby-set-challenge');
     const sevenZeroCb = $('lobby-set-sevenzero');
     const jumpInCb = $('lobby-set-jumpin');
+    const drawUntilCb = $('lobby-set-drawuntil');
     const pubCb = $('lobby-set-public');
 
     maxSel.value = String(room.settings.maxPlayers);
@@ -770,10 +810,11 @@
     challengeCb.checked = room.settings.challengeWild4 !== undefined ? Boolean(room.settings.challengeWild4) : true;
     sevenZeroCb.checked = Boolean(room.settings.sevenZero);
     jumpInCb.checked = Boolean(room.settings.jumpIn);
+    if (drawUntilCb) drawUntilCb.checked = Boolean(room.settings.drawUntilPlayable);
     pubCb.checked = Boolean(room.settings.isPublic);
 
-    for (const el of [maxSel, handSel, timerSel, targetSel, stackCb, challengeCb, sevenZeroCb, jumpInCb, pubCb]) {
-      el.disabled = !isHost;
+    for (const el of [maxSel, handSel, timerSel, targetSel, stackCb, challengeCb, sevenZeroCb, jumpInCb, drawUntilCb, pubCb]) {
+      if (el) el.disabled = !isHost;
     }
 
     const startBtn = $('btn-start-game');
@@ -1544,7 +1585,11 @@
     const specBanner = $('spectator-banner');
     specBanner.hidden = !isSpectator;
     const joinSeatBtn = $('btn-join-seat');
-    joinSeatBtn.hidden = !isSpectator || room.status === 'playing' || room.seats.length >= room.settings.maxPlayers;
+    const hasBotSeat = room.seats.some((s) => s.isBot);
+    joinSeatBtn.hidden =
+      !isSpectator ||
+      (room.status === 'playing' ? !hasBotSeat : room.seats.length >= room.settings.maxPlayers);
+    joinSeatBtn.textContent = room.status === 'playing' ? '🤖 Take Bot Seat' : 'Take Open Seat';
 
     // UNO! Button state
     const unoBtn = $('btn-say-uno');
@@ -1672,6 +1717,7 @@
     }
 
     renderChatLists();
+    renderTurnHistory(game);
 
     // Winner modal
     if (game.winnerId) {
@@ -1785,8 +1831,50 @@
 
     const isHost = room.hostId === room.mySeatId;
     const rematchBtn = $('btn-rematch');
-    rematchBtn.hidden = !isHost;
-    rematchBtn.textContent = matchChamp ? 'New Match' : 'Play Again';
+    if ((room.mode || 'friends') === 'random') {
+      const humanSeats = room.seats.filter((s) => !s.isBot && s.connected);
+      const votes = new Set(room.rematchVotes || []);
+      const iVoted = votes.has(room.mySeatId);
+      rematchBtn.hidden = room.isSpectator || room.seats.length < 2;
+      rematchBtn.disabled = iVoted;
+      if (humanSeats.length <= 1) {
+        rematchBtn.textContent = matchChamp ? 'New Match' : 'Play Again';
+      } else if (iVoted) {
+        rematchBtn.textContent = `Waiting (${votes.size}/${humanSeats.length} Ready)`;
+      } else {
+        rematchBtn.textContent = `Play Again (${votes.size}/${humanSeats.length})`;
+      }
+    } else {
+      rematchBtn.hidden = !isHost;
+      rematchBtn.disabled = false;
+      rematchBtn.textContent = matchChamp ? 'New Match' : 'Play Again';
+    }
+  }
+
+  function renderTurnHistory(game) {
+    const pop = $('turn-history-popover');
+    const list = $('turn-history-list');
+    if (!pop || !list) return;
+    pop.hidden = !state.historyOpen;
+    if (!state.historyOpen) return;
+    const items = (game && game.history) || [];
+    list.textContent = '';
+    if (!items.length) {
+      const empty = document.createElement('div');
+      empty.className = 'muted';
+      empty.textContent = 'No turns recorded yet.';
+      list.appendChild(empty);
+      return;
+    }
+    items
+      .slice()
+      .reverse()
+      .forEach((h) => {
+        const el = document.createElement('div');
+        el.className = `history-item ${h.color ? 'c-' + h.color : ''}`;
+        el.textContent = h.text;
+        list.appendChild(el);
+      });
   }
 
   // ---------- Chat & Reactions ----------
@@ -1949,6 +2037,63 @@
       }
     });
     $('btn-close-leaderboard').addEventListener('click', () => ($('modal-leaderboard').hidden = true));
+    const syncDisplay = $('sync-code-display');
+    syncDisplay.addEventListener('click', () => {
+      if (!syncDisplay.value) return;
+      syncDisplay.focus();
+      syncDisplay.select();
+      syncDisplay.setSelectionRange(0, syncDisplay.value.length);
+    });
+    $('btn-copy-sync-code').addEventListener('click', () => {
+      if (!state.token) {
+        showToast('Connect online first to get a Sync Code.', 'error');
+        return;
+      }
+      copyTextWithFallback(
+        state.token,
+        'Profile Sync Code copied!',
+        'Code selected — press Ctrl+C / Copy to copy it.',
+        syncDisplay
+      );
+    });
+    $('btn-paste-sync-code').addEventListener('click', async () => {
+      const inputEl = $('input-import-sync-code');
+      inputEl.focus();
+      if (navigator.clipboard && navigator.clipboard.readText) {
+        try {
+          const text = await navigator.clipboard.readText();
+          if (text && text.trim()) {
+            inputEl.value = text.trim();
+            showToast('Sync Code pasted! Tap Restore to apply.', 'info');
+            return;
+          }
+        } catch {
+          // Clipboard read permission denied or unsupported on HTTP LAN origin
+        }
+      }
+      showToast('Paste into the box (Ctrl+V / long-press Paste), then tap Restore.', 'info');
+    });
+    const submitImportSyncCode = () => {
+      const inputEl = $('input-import-sync-code');
+      const code = inputEl.value.trim();
+      if (!code || code.length < 8) {
+        showToast('Enter a valid Sync Code (min 8 chars).', 'error');
+        return;
+      }
+      if (!state.connected) {
+        showToast('Must be online to restore stats.', 'error');
+        return;
+      }
+      send('switch_token', { token: code });
+      inputEl.value = '';
+    };
+    $('btn-import-sync-code').addEventListener('click', submitImportSyncCode);
+    $('input-import-sync-code').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        submitImportSyncCode();
+      }
+    });
 
     // Rules modal
     $('btn-open-rules').addEventListener('click', () => ($('modal-rules').hidden = false));
@@ -2029,6 +2174,7 @@
       'lobby-set-challenge',
       'lobby-set-sevenzero',
       'lobby-set-jumpin',
+      'lobby-set-drawuntil',
       'lobby-set-public',
     ]) {
       $(id).addEventListener('change', () => {
@@ -2042,6 +2188,7 @@
             challengeWild4: $('lobby-set-challenge').checked,
             sevenZero: $('lobby-set-sevenzero').checked,
             jumpIn: $('lobby-set-jumpin').checked,
+            drawUntilPlayable: $('lobby-set-drawuntil').checked,
             isPublic: $('lobby-set-public').checked,
           },
         });
@@ -2087,7 +2234,27 @@
     });
 
     // Theme switch
-    $('select-theme').addEventListener('change', (e) => applyTheme(e.target.value));
+    const themeBtn = $('select-theme');
+    const themeMenu = $('theme-menu');
+    themeBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const open = themeMenu.hidden;
+      themeMenu.hidden = !open;
+      themeBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+    });
+    document.querySelectorAll('#theme-menu button[data-theme]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        applyTheme(btn.dataset.theme);
+        themeMenu.hidden = true;
+        themeBtn.setAttribute('aria-expanded', 'false');
+      });
+    });
+    document.addEventListener('click', (e) => {
+      if (!themeMenu.hidden && !$('theme-picker').contains(e.target)) {
+        themeMenu.hidden = true;
+        themeBtn.setAttribute('aria-expanded', 'false');
+      }
+    });
 
     // Chat Forms
     $('lobby-chat-form').addEventListener('submit', (e) => {
@@ -2116,7 +2283,15 @@
       btn.addEventListener('click', () => send('send_chat', { text: btn.dataset.quick }));
     });
 
-    // Mobile Chat Toggle
+    // Mobile Chat & Turn History Toggles
+    $('btn-toggle-history').addEventListener('click', () => {
+      state.historyOpen = !state.historyOpen;
+      renderTurnHistory(state.room && state.room.game);
+    });
+    $('btn-close-history').addEventListener('click', () => {
+      state.historyOpen = false;
+      $('turn-history-popover').hidden = true;
+    });
     $('btn-toggle-chat').addEventListener('click', () => {
       state.chatDrawerOpen = !state.chatDrawerOpen;
       $('game-chat-panel').classList.toggle('open', state.chatDrawerOpen);
@@ -2143,19 +2318,58 @@
     });
   }
 
+  function fallbackExecCopy(text, sourceInputEl = null) {
+    try {
+      if (sourceInputEl && typeof sourceInputEl.select === 'function') {
+        sourceInputEl.focus();
+        sourceInputEl.select();
+        sourceInputEl.setSelectionRange(0, text.length);
+        if (document.execCommand('copy')) return true;
+      }
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.top = '-9999px';
+      ta.style.left = '-9999px';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.focus();
+      ta.select();
+      ta.setSelectionRange(0, text.length);
+      const ok = document.execCommand('copy');
+      ta.remove();
+      return ok;
+    } catch {
+      return false;
+    }
+  }
+
+  function copyTextWithFallback(text, successMsg, fallbackMsg, sourceInputEl = null) {
+    if (fallbackExecCopy(text, sourceInputEl)) {
+      showToast(successMsg, 'success');
+      return;
+    }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(
+        () => showToast(successMsg, 'success'),
+        () => showToast(fallbackMsg, 'info')
+      );
+      return;
+    }
+    showToast(fallbackMsg, 'info');
+  }
+
   function copyRoomCode(asLink) {
     if (!state.room) return;
     const text = asLink
       ? `${window.location.origin}/?room=${state.room.id}`
       : state.room.id;
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(text).then(
-        () => showToast(asLink ? 'Invite link copied!' : `Room ID ${state.room.id} copied!`, 'success'),
-        () => showToast(`Room ID: ${state.room.id}`, 'info')
-      );
-    } else {
-      showToast(`Room ID: ${state.room.id}`, 'info');
-    }
+    copyTextWithFallback(
+      text,
+      asLink ? 'Invite link copied!' : `Room ID ${state.room.id} copied!`,
+      `Room ID: ${state.room.id}`
+    );
   }
 
   function setupPWA() {

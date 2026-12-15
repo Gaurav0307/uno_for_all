@@ -11,7 +11,7 @@ Play live with random players, smart AI bots, or friends via Room ID — complet
 ![Node.js](https://img.shields.io/badge/Node.js-22%2B-339933?logo=node.js&logoColor=white)
 ![Go](https://img.shields.io/badge/Go-1.26%2B%20Single%20Binary-00ADD8?logo=go&logoColor=white)
 ![PWA](https://img.shields.io/badge/PWA-Installable%20%26%20Offline%20Solo-5A0FC8)
-![Tests](https://img.shields.io/badge/Tests-22%20Node%20%2B%2022%20Go%20Passing-brightgreen)
+![Tests](https://img.shields.io/badge/Tests-24%20Node%20%2B%2024%20Go%20Passing-brightgreen)
 ![License](https://img.shields.io/badge/License-MIT-yellow)
 
 </div>
@@ -38,6 +38,7 @@ Play live with random players, smart AI bots, or friends via Room ID — complet
   - **Wild `+4` Challenge** (bluff caught = `+4` to offender; legal `+4` = `+6` to challenger)
   - **7-0 Rule** (`7` swaps hands with a chosen player, `0` rotates all hands)
   - **Jump-In** (play exact color + value duplicates out of turn)
+  - **Draw Until Playable** (keeps drawing until you find a playable card)
   - **Match Target** (`Single Round`, `200 pts`, or `500 pts`)
 - **Cosmetics & Audio**: 3 table themes (`Emerald Felt`, `Midnight Slate`, `Royal Velvet`), 3 card back styles (`Classic Red`, `Midnight Gold`, `Cyber Neon`), synthesized Web Audio sound effects with mute toggle, and mobile haptic feedback.
 
@@ -89,7 +90,7 @@ Run Node.js tests:
 npm test
 ```
 
-Both servers listen on `http://localhost:3000` by default and run the same **22** unit and WebSocket integration test scenarios covering the UNO rules engine, UNO! timeout penalties, Wild +4 challenges, 7-0, Jump-In, matchmaking, friend rooms, spectator mode, SQLite leaderboard, abrupt socket close handling, per-IP connection/rate limits, stale session eviction, and delta chat broadcasts.
+Both servers listen on `http://localhost:3000` by default and run the same **24** unit and WebSocket integration test scenarios covering the UNO rules engine, Draw Until Playable, UNO! timeout penalties, Wild +4 challenges, 7-0, Jump-In, matchmaking, friend rooms, spectator mode (including mid-game bot seat takeover), random vote rematch, SQLite streaks & sync code restore, abrupt socket close handling, per-IP connection/rate limits, stale session eviction, and delta chat broadcasts.
 
 ---
 

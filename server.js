@@ -30,12 +30,20 @@ function createUnoServer(options = {}) {
     const reqUrl = new URL(req.url || '/', 'http://localhost');
 
     if (reqUrl.pathname === '/api/health') {
+      const roomsByMode = { friends: 0, bots: 0, random: 0 };
+      for (const room of roomManager.rooms.values()) {
+        const m = room.mode || 'friends';
+        roomsByMode[m] = (roomsByMode[m] || 0) + 1;
+      }
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
       res.end(
         JSON.stringify({
           ok: true,
+          engine: 'node',
           rooms: roomManager.rooms.size,
+          roomsByMode,
           queue: roomManager.matchQueue.length,
+          wsClients: wss.clients.size,
         })
       );
       return;

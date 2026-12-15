@@ -325,3 +325,29 @@ func TestJumpInOutOfTurnDuplicate(t *testing.T) {
 		t.Fatalf("unexpected Jump-In result: %+v cur=%v", res, GetCurrentPlayer(g))
 	}
 }
+
+
+func TestDrawUntilPlayableAndHistory(t *testing.T) {
+	g := CreateGame(makePlayers(2), CreateOptions{DrawUntilPlayable: true}, 1000)
+	g.DiscardPile = []Card{{ID: "top", Color: "red", Value: "5"}}
+	g.ActiveColor = "red"
+	g.CurrentIndex = 0
+	g.Players[0].Hand = []Card{{ID: "h1", Color: "blue", Value: "9"}}
+	g.DrawPile = []Card{
+		{ID: "d_match", Color: "red", Value: "1"},
+		{ID: "d_miss2", Color: "yellow", Value: "3"},
+		{ID: "d_miss1", Color: "green", Value: "8"},
+	}
+
+	res := DrawCard(g, "p1", 1100)
+	if !res.OK || !res.CanPlayDrawn || len(res.Drawn) != 3 {
+		t.Fatalf("expected 3 drawn cards with playable match, got %+v", res)
+	}
+	if g.DrawnCardID == nil || *g.DrawnCardID != "d_match" || len(g.Players[0].Hand) != 4 {
+		t.Fatalf("unexpected hand/drawnCardId state: hand=%d drawn=%v", len(g.Players[0].Hand), g.DrawnCardID)
+	}
+	view := SerializeForPlayer(g, "p1")
+	if len(view.History) < 2 {
+		t.Fatalf("expected history entries >= 2, got %d", len(view.History))
+	}
+}

@@ -596,6 +596,8 @@ body.cardback-neon .seat-card-back::before {
 
 /* ---------- Topbars ---------- */
 .topbar {
+  position: relative;
+  z-index: 55;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -899,15 +901,52 @@ body.cardback-neon .seat-card-back::before {
   padding: 0 10px;
 }
 
-.theme-select {
+.theme-picker {
+  position: relative;
   display: none;
+  flex-shrink: 0;
+}
+
+.theme-select {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   width: auto;
-  min-width: 122px;
   white-space: nowrap;
   flex-shrink: 0;
   min-height: 36px;
-  padding: 5px 8px;
+  padding: 5px 10px;
   font-size: 0.8rem;
+}
+
+.theme-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  min-width: 165px;
+  padding: 6px;
+  gap: 4px;
+  z-index: 60;
+  background: rgba(12, 18, 28, 0.96);
+  box-shadow: 0 14px 32px rgba(0, 0, 0, 0.55);
+}
+
+.theme-menu button {
+  border: none;
+  background: transparent;
+  color: var(--text-main);
+  text-align: left;
+  padding: 8px 10px;
+  border-radius: 8px;
+  font-size: 0.84rem;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.theme-menu button:hover,
+.theme-menu button.active {
+  background: rgba(255, 255, 255, 0.14);
 }
 
 .game-topbar .icon-btn {
@@ -948,16 +987,112 @@ body.cardback-neon .seat-card-back::before {
 
 .game-chat-panel {
   position: fixed;
-  top: calc(56px + env(safe-area-inset-top));
+  top: calc(58px + env(safe-area-inset-top));
   right: 8px;
-  bottom: calc(8px + env(safe-area-inset-bottom));
-  width: min(340px, calc(100vw - 16px));
-  max-height: none;
+  bottom: auto;
+  width: min(320px, calc(100vw - 16px));
+  max-height: min(360px, 50dvh);
   z-index: 40;
   transform: translateX(120%);
   visibility: hidden;
   pointer-events: none;
   transition: transform 0.22s ease, visibility 0.22s ease;
+}
+
+.turn-history-popover {
+  position: absolute;
+  top: 8px;
+  right: 10px;
+  width: min(300px, calc(100% - 20px));
+  z-index: 25;
+  padding: 10px 12px;
+  gap: 8px;
+  background: rgba(9, 14, 22, 0.94);
+  box-shadow: 0 16px 36px rgba(0, 0, 0, 0.55);
+}
+
+.history-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 0.85rem;
+}
+
+.turn-history-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-height: 200px;
+  overflow-y: auto;
+}
+
+.history-item {
+  font-size: 0.78rem;
+  line-height: 1.3;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.06);
+  border-left: 3px solid rgba(255, 255, 255, 0.3);
+}
+
+.history-item.c-red { border-left-color: var(--uno-red); }
+.history-item.c-blue { border-left-color: var(--uno-blue); }
+.history-item.c-green { border-left-color: var(--uno-green); }
+.history-item.c-yellow { border-left-color: var(--uno-yellow); }
+
+.sync-code-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.sync-code-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.sync-code-row .sync-code-input {
+  flex: 1;
+  min-width: 0;
+  width: auto;
+  min-height: 34px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.78rem;
+  padding: 5px 8px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(0, 0, 0, 0.35);
+  color: #fde047;
+  user-select: all;
+  -webkit-user-select: all;
+  cursor: pointer;
+}
+
+.sync-import-row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.sync-import-row input {
+  flex: 1;
+  min-width: 0;
+  min-height: 36px;
+  padding: 6px 10px;
+  font-size: 0.85rem;
+}
+
+.sync-import-row .btn {
+  min-height: 36px;
+  padding: 6px 11px;
+  font-size: 0.82rem;
+  flex-shrink: 0;
 }
 
 .game-chat-panel.open {
@@ -1053,8 +1188,8 @@ body.cardback-neon .seat-card-back::before {
 
 .seat-left .opponent-card,
 .seat-right .opponent-card {
-  width: 82px;
-  padding: 6px 5px;
+  width: 96px;
+  padding: 6px;
 }
 
 .opponent-card.active-turn {
@@ -2182,7 +2317,7 @@ kbd {
   .room-code-pill.compact > span:first-child {
     display: inline;
   }
-  .theme-select {
+  .theme-picker {
     display: inline-block;
   }
   .table-arena {
@@ -2191,14 +2326,14 @@ kbd {
   }
   .seat-left .opponent-card,
   .seat-right .opponent-card {
-    width: 158px;
-    padding: 9px 12px;
+    width: 174px;
+    padding: 8px 10px;
   }
   .seat-left .opponent-head,
   .seat-right .opponent-head {
     flex-direction: row;
     text-align: left;
-    gap: 8px;
+    gap: 6px;
   }
   .seat-left .opponent-name,
   .seat-right .opponent-name {
@@ -2207,11 +2342,13 @@ kbd {
   .seat-left .opponent-name .tag.bot,
   .seat-right .opponent-name .tag.bot {
     display: inline-block;
+    padding: 1px 4px;
+    font-size: 0.62rem;
   }
   .opponent-avatar {
-    width: 36px;
-    height: 36px;
-    font-size: 1.3rem;
+    width: 32px;
+    height: 32px;
+    font-size: 1.2rem;
   }
   .opponent-name {
     font-size: 0.86rem;
@@ -2329,6 +2466,7 @@ kbd {
   .game-chat-panel {
     position: static;
     width: auto;
+    max-height: calc(100dvh - 104px);
     transform: none;
     visibility: visible;
     pointer-events: auto;

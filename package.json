@@ -5,7 +5,11 @@
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
-    "test": "node --test tests/*.test.js"
+    "test": "node --test tests/*.test.js",
+    "sync:go": "cd golang && go generate .",
+    "build:go": "cd golang && go generate . && CGO_ENABLED=0 go build -ldflags=\"-s -w\" -o uno-server ./cmd/server",
+    "test:go": "cd golang && CGO_ENABLED=0 go test -count=1 ./...",
+    "test:all": "npm test && npm run test:go"
   },
   "keywords": [
     "uno",

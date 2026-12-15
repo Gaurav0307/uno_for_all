@@ -85,6 +85,7 @@
       challengeWild4: options.challengeWild4 !== undefined ? Boolean(options.challengeWild4) : true,
       sevenZero: Boolean(options.sevenZero),
       jumpIn: Boolean(options.jumpIn),
+      drawUntilPlayable: Boolean(options.drawUntilPlayable),
       unoGraceMs: Number(options.unoGraceMs) || DEFAULT_UNO_GRACE_MS,
     };
 
@@ -99,6 +100,7 @@
       saidUno: false,
       unoVulnerable: false,
       unoDeadlineAt: null,
+      maxStack: 0,
     }));
 
     for (let r = 0; r < rules.startingHandSize; r++) {
@@ -110,12 +112,15 @@
     let startIndex = deck.findIndex((c) => c.color !== 'wild' && /^[0-9]$/.test(c.value));
     if (startIndex === -1) startIndex = deck.length - 1;
     const [firstCard] = deck.splice(startIndex, 1);
+    const activeColor = firstCard.color === 'wild' ? COLORS[0] : firstCard.color;
+    const now = Date.now();
+    const startText = `Game started! Opening card is ${formatCardName(firstCard)}.`;
 
     return {
       players,
       drawPile: deck,
       discardPile: [firstCard],
-      activeColor: firstCard.color === 'wild' ? COLORS[0] : firstCard.color,
+      activeColor,
       currentIndex: 0,
       direction: 1,
       pendingDrawCount: 0,
@@ -127,10 +132,24 @@
       rules,
       lastAction: {
         type: 'start',
-        text: `Game started! Opening card is ${formatCardName(firstCard)}.`,
-        at: Date.now(),
+        text: startText,
+        at: now,
       },
+      history: [{ type: 'start', text: startText, color: activeColor, at: now }],
     };
+  }
+
+  function pushHistory(game, type, text, color = null, at = Date.now()) {
+    if (!game.history) game.history = [];
+    game.history.push({
+      type,
+      text,
+      color: color || game.activeColor || null,
+      at,
+    });
+    if (game.history.length > 5) {
+      game.history.splice(0, game.history.length - 5);
+    }
   }
 
   function getCurrentPlayer(game) {
@@ -294,14 +313,17 @@
         cardsLeft: p.hand.length,
         handPoints: p.id === current.id ? totalWon : computeHandPoints(p.hand),
         isWinner: p.id === current.id,
+        maxStack: p.maxStack || 0,
       }));
+      const winText = `${current.name} played ${cardLabel}${colorNotice} and won the game!`;
       game.lastAction = {
         type: 'win',
         playerId: current.id,
         card,
-        text: `${current.name} played ${cardLabel}${colorNotice} and won the game!`,
+        text: winText,
         at: now,
       };
+      pushHistory(game, 'win', winText, game.activeColor, now);
       events.push({ type: 'win', winnerId: current.id, winnerName: current.name });
       return { ok: true, card, events };
     }
@@ -327,6 +349,7 @@
       game.pendingWild4Challenge = null;
       if (game.rules.stacking) {
         game.pendingDrawCount += 2;
+        current.maxStack = Math.max(current.maxStack || 0, game.pendingDrawCount);
         advanceSteps = 1;
         extraText = ` (Stack at +${game.pendingDrawCount}!)`;
       } else {
@@ -344,6 +367,7 @@
       const victim = game.players[nextIndex(game, 1)];
       if (game.rules.stacking || game.rules.challengeWild4) {
         game.pendingDrawCount += 4;
+        current.maxStack = Math.max(current.maxStack || 0, game.pendingDrawCount);
         advanceSteps = 1;
         if (game.rules.challengeWild4) {
           game.pendingWild4Challenge = {
@@ -400,14 +424,16 @@
 
     game.currentIndex = nextIndex(game, advanceSteps);
     game.turnNumber += 1;
+    const playText = `${current.name} ${opts.jumpedIn ? 'jumped in with' : 'played'} ${cardLabel}${colorNotice}${extraText}.`;
     game.lastAction = {
       type: opts.jumpedIn ? 'jump_in' : 'play',
       playerId: current.id,
       card,
       chosenColor: card.color === 'wild' ? chosenColor : null,
-      text: `${current.name} ${opts.jumpedIn ? 'jumped in with' : 'played'} ${cardLabel}${colorNotice}${extraText}.`,
+      text: playText,
       at: now,
     };
+    pushHistory(game, opts.jumpedIn ? 'jump_in' : 'play', playText, game.activeColor, now);
 
     return { ok: true, card, events };
   }
@@ -451,6 +477,7 @@
         text,
         at: now,
       };
+      pushHistory(game, 'challenge_won', text, game.activeColor, now);
       return { ok: true, wonChallenge: true, drawn, text };
     }
 
@@ -467,6 +494,7 @@
       text,
       at: now,
     };
+    pushHistory(game, 'challenge_lost', text, game.activeColor, now);
     return { ok: true, wonChallenge: false, drawn, text };
   }
 
@@ -491,13 +519,54 @@
       game.pendingWild4Challenge = null;
       game.currentIndex = nextIndex(game, 1);
       game.turnNumber += 1;
+      const stackText = `${current.name} drew ${drawn.length} stacked card${drawn.length === 1 ? '' : 's'}.`;
       game.lastAction = {
         type: 'draw_penalty_stack',
         playerId: current.id,
         count: drawn.length,
-        text: `${current.name} drew ${drawn.length} stacked card${drawn.length === 1 ? '' : 's'}.`,
+        text: stackText,
         at: now,
       };
+      pushHistory(game, 'draw_penalty_stack', stackText, game.activeColor, now);
+      return { ok: true, drawn, canPlayDrawn: false };
+    }
+
+    if (game.rules.drawUntilPlayable) {
+      const drawn = [];
+      let playableCard = null;
+      while (drawn.length < 24) {
+        const next = drawFromPile(game, 1);
+        if (next.length === 0) break;
+        const c = next[0];
+        drawn.push(c);
+        current.hand.push(c);
+        resetUnoFlags(current);
+        if (canPlayCard(c, game)) {
+          playableCard = c;
+          break;
+        }
+      }
+      if (drawn.length === 0) {
+        game.currentIndex = nextIndex(game, 1);
+        game.turnNumber += 1;
+        const emptyText = `${current.name} passed (deck empty).`;
+        game.lastAction = { type: 'pass', playerId: current.id, text: emptyText, at: now };
+        pushHistory(game, 'pass', emptyText, game.activeColor, now);
+        return { ok: true, drawn: [], canPlayDrawn: false };
+      }
+      const plural = drawn.length === 1 ? '' : 's';
+      if (playableCard) {
+        game.drawnCardId = playableCard.id;
+        const drawText = `${current.name} drew ${drawn.length} card${plural}.`;
+        game.lastAction = { type: 'draw_playable', playerId: current.id, text: drawText, at: now };
+        pushHistory(game, 'draw_playable', drawText, game.activeColor, now);
+        return { ok: true, drawn, canPlayDrawn: true };
+      }
+      game.currentIndex = nextIndex(game, 1);
+      game.turnNumber += 1;
+      const passText = `${current.name} drew ${drawn.length} card${plural} and passed.`;
+      game.lastAction = { type: 'draw', playerId: current.id, text: passText, at: now };
+      pushHistory(game, 'draw', passText, game.activeColor, now);
       return { ok: true, drawn, canPlayDrawn: false };
     }
 
@@ -505,12 +574,14 @@
     if (drawn.length === 0) {
       game.currentIndex = nextIndex(game, 1);
       game.turnNumber += 1;
+      const emptyText = `${current.name} passed (deck empty).`;
       game.lastAction = {
         type: 'pass',
         playerId: current.id,
-        text: `${current.name} passed (deck empty).`,
+        text: emptyText,
         at: now,
       };
+      pushHistory(game, 'pass', emptyText, game.activeColor, now);
       return { ok: true, drawn: [], canPlayDrawn: false };
     }
 
@@ -520,23 +591,27 @@
 
     if (canPlayCard(card, game)) {
       game.drawnCardId = card.id;
+      const drawText = `${current.name} drew 1 card.`;
       game.lastAction = {
         type: 'draw_playable',
         playerId: current.id,
-        text: `${current.name} drew 1 card.`,
+        text: drawText,
         at: now,
       };
+      pushHistory(game, 'draw_playable', drawText, game.activeColor, now);
       return { ok: true, drawn, canPlayDrawn: true };
     }
 
     game.currentIndex = nextIndex(game, 1);
     game.turnNumber += 1;
+    const drawPassText = `${current.name} drew 1 card and passed.`;
     game.lastAction = {
       type: 'draw',
       playerId: current.id,
-      text: `${current.name} drew 1 card and passed.`,
+      text: drawPassText,
       at: now,
     };
+    pushHistory(game, 'draw', drawPassText, game.activeColor, now);
     return { ok: true, drawn, canPlayDrawn: false };
   }
 
@@ -553,12 +628,14 @@
     game.drawnCardId = null;
     game.currentIndex = nextIndex(game, 1);
     game.turnNumber += 1;
+    const passText = `${current.name} kept the drawn card and ended their turn.`;
     game.lastAction = {
       type: 'pass',
       playerId: current.id,
-      text: `${current.name} kept the drawn card and ended their turn.`,
+      text: passText,
       at: now,
     };
+    pushHistory(game, 'pass', passText, game.activeColor, now);
     return { ok: true };
   }
 
@@ -581,12 +658,14 @@
     player.saidUno = true;
     player.unoVulnerable = false;
     player.unoDeadlineAt = null;
+    const unoText = `${player.name} shouted UNO!`;
     game.lastAction = {
       type: 'uno',
       playerId: player.id,
-      text: `${player.name} shouted UNO!`,
+      text: unoText,
       at: now,
     };
+    pushHistory(game, 'uno', unoText, game.activeColor, now);
     return { ok: true, player };
   }
 
@@ -616,6 +695,7 @@
       text: reason,
       at: now,
     };
+    pushHistory(game, 'uno_penalty', reason, game.activeColor, now);
     return { ok: true, target, penaltyCards, text: reason };
   }
 
@@ -748,6 +828,7 @@
       turnNumber: game.turnNumber,
       rules: game.rules,
       lastAction: game.lastAction,
+      history: (game.history || []).slice(-5),
       playableCardIds: playableIds,
       jumpableCardIds: jumpableIds,
       canPass: Boolean(current && current.id === viewerId && game.drawnCardId),

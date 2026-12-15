@@ -42,28 +42,30 @@ type Options struct {
 
 // Settings configures per-room UNO rules and lobby constraints.
 type Settings struct {
-	MaxPlayers       int  `json:"maxPlayers"`
-	StartingHandSize int  `json:"startingHandSize"`
-	Stacking         bool `json:"stacking"`
-	ChallengeWild4   bool `json:"challengeWild4"`
-	SevenZero        bool `json:"sevenZero"`
-	JumpIn           bool `json:"jumpIn"`
-	TargetScore      int  `json:"targetScore"`
-	IsPublic         bool `json:"isPublic"`
-	TurnTimeSec      int  `json:"turnTimeSec"`
+	MaxPlayers        int  `json:"maxPlayers"`
+	StartingHandSize  int  `json:"startingHandSize"`
+	Stacking          bool `json:"stacking"`
+	ChallengeWild4    bool `json:"challengeWild4"`
+	SevenZero         bool `json:"sevenZero"`
+	JumpIn            bool `json:"jumpIn"`
+	DrawUntilPlayable bool `json:"drawUntilPlayable"`
+	TargetScore       int  `json:"targetScore"`
+	IsPublic          bool `json:"isPublic"`
+	TurnTimeSec       int  `json:"turnTimeSec"`
 }
 
 // RawSettings supports partial updates and defaults when creating or updating a room.
 type RawSettings struct {
-	MaxPlayers       *int  `json:"maxPlayers"`
-	StartingHandSize *int  `json:"startingHandSize"`
-	Stacking         *bool `json:"stacking"`
-	ChallengeWild4   *bool `json:"challengeWild4"`
-	SevenZero        *bool `json:"sevenZero"`
-	JumpIn           *bool `json:"jumpIn"`
-	TargetScore      *int  `json:"targetScore"`
-	IsPublic         *bool `json:"isPublic"`
-	TurnTimeSec      *int  `json:"turnTimeSec"`
+	MaxPlayers        *int  `json:"maxPlayers"`
+	StartingHandSize  *int  `json:"startingHandSize"`
+	Stacking          *bool `json:"stacking"`
+	ChallengeWild4    *bool `json:"challengeWild4"`
+	SevenZero         *bool `json:"sevenZero"`
+	JumpIn            *bool `json:"jumpIn"`
+	DrawUntilPlayable *bool `json:"drawUntilPlayable"`
+	TargetScore       *int  `json:"targetScore"`
+	IsPublic          *bool `json:"isPublic"`
+	TurnTimeSec       *int  `json:"turnTimeSec"`
 }
 
 // Seat represents a human or bot seat inside a room.
@@ -154,6 +156,7 @@ type Room struct {
 	Settings       Settings
 	Seats          []*Seat
 	Spectators     []*Spectator
+	rematchVotes   map[string]struct{}
 	MatchWinnerID  *string
 	Game           *uno.Game
 	Chat           []ChatMessage
@@ -177,6 +180,7 @@ type RoomPayload struct {
 	Status         string        `json:"status"`
 	Settings       Settings      `json:"settings"`
 	MatchWinnerID  *string       `json:"matchWinnerId"`
+	RematchVotes   []string      `json:"rematchVotes"`
 	TurnDeadlineAt *int64        `json:"turnDeadlineAt"`
 	Seats          []Seat        `json:"seats"`
 	Spectators     []Spectator   `json:"spectators"`
@@ -281,6 +285,21 @@ func (m *Manager) HealthCounts() (roomsCount int, queueCount int) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return len(m.rooms), len(m.matchQueue)
+}
+
+// HealthStats returns active room counts total & by mode plus matchmaking queue length.
+func (m *Manager) HealthStats() (roomsCount int, byMode map[string]int, queueCount int) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	byMode = map[string]int{"friends": 0, "bots": 0, "random": 0}
+	for _, r := range m.rooms {
+		mode := r.Mode
+		if mode == "" {
+			mode = "friends"
+		}
+		byMode[mode]++
+	}
+	return len(m.rooms), byMode, len(m.matchQueue)
 }
 
 // HasSession returns whether a session token currently exists (useful for tests).
@@ -710,6 +729,42 @@ func (m *Manager) handleMessage(client *ws.Client, msg *incomingMessage) {
 			"profile": map[string]string{"name": session.Name, "avatar": session.Avatar},
 		})
 
+	case "switch_token":
+		nextToken := strings.TrimSpace(msg.Token)
+		if len(nextToken) < 8 || len(nextToken) > 64 {
+			m.sendLocked(session, map[string]any{"type": "error", "message": "Invalid Profile Sync Code (must be 8–64 chars)."})
+			return
+		}
+		m.leaveCurrentRoomLocked(session)
+		m.removeFromQueueLocked(session.Token)
+		var existing *store.PlayerStats
+		nextName := session.Name
+		nextAvatar := session.Avatar
+		if m.statsStore != nil {
+			existing = m.statsStore.GetPlayerStats(nextToken)
+			if existing != nil {
+				nextName = existing.Name
+				nextAvatar = existing.Avatar
+			}
+		}
+		if session.Token != nextToken {
+			session.Connected = false
+			session.WS = nil
+		}
+		nextSession := m.getOrCreateSessionLocked(client, nextToken, nextName, nextAvatar)
+		var myStats *store.PlayerStats
+		if m.statsStore != nil {
+			myStats = m.statsStore.GetPlayerStats(nextSession.Token)
+		}
+		m.sendLocked(nextSession, map[string]any{
+			"type":        "welcome",
+			"token":       nextSession.Token,
+			"profile":     map[string]string{"name": nextSession.Name, "avatar": nextSession.Avatar},
+			"myStats":     myStats,
+			"publicRooms": m.getPublicRoomSummariesLocked(),
+			"restored":    existing != nil,
+		})
+
 	case "get_leaderboard":
 		entries := make([]store.LeaderboardEntry, 0)
 		var myStats *store.PlayerStats
@@ -846,11 +901,54 @@ func (m *Manager) handleMessage(client *ws.Client, msg *incomingMessage) {
 
 	case "join_seat":
 		room := m.roomForSessionLocked(session)
-		if room == nil || room.Status == "playing" {
+		if room == nil {
 			return
 		}
 		specIdx := findSpectatorIdx(room, session.Token)
 		if specIdx == -1 {
+			return
+		}
+		if room.Status == "playing" && room.Game != nil {
+			var botSeat *Seat
+			for _, s := range room.Seats {
+				if s.IsBot && s.Token == "" && strings.HasSuffix(s.Name, " (Bot)") {
+					botSeat = s
+					break
+				}
+			}
+			if botSeat == nil {
+				for _, s := range room.Seats {
+					if s.IsBot {
+						botSeat = s
+						break
+					}
+				}
+			}
+			if botSeat == nil {
+				m.sendLocked(session, map[string]any{"type": "error", "message": "No Robot seats available to take over right now."})
+				return
+			}
+			room.Spectators = append(room.Spectators[:specIdx], room.Spectators[specIdx+1:]...)
+			oldName := botSeat.Name
+			botSeat.IsBot = false
+			botSeat.Token = session.Token
+			botSeat.Name = session.Name
+			botSeat.Avatar = session.Avatar
+			botSeat.Connected = true
+			for _, gp := range room.Game.Players {
+				if gp.ID == botSeat.ID {
+					gp.IsBot = false
+					gp.Name = session.Name
+					gp.Avatar = session.Avatar
+					break
+				}
+			}
+			m.addSystemChatLocked(room, fmt.Sprintf("🔄 %s took over %s's seat!", session.Name, oldName))
+			if cur := uno.GetCurrentPlayer(room.Game); cur != nil && cur.ID == botSeat.ID {
+				m.scheduleNextAutomationLocked(room)
+			}
+			m.sendRoomStateToSessionLocked(session, room, botSeat.ID, false, nil, true)
+			m.broadcastRoomStateLocked(room, nil, false)
 			return
 		}
 		if len(room.Seats) >= room.Settings.MaxPlayers {
@@ -1008,6 +1106,9 @@ func (m *Manager) handleMessage(client *ws.Client, msg *incomingMessage) {
 			if s.JumpIn != nil {
 				room.Settings.JumpIn = *s.JumpIn
 			}
+			if s.DrawUntilPlayable != nil {
+				room.Settings.DrawUntilPlayable = *s.DrawUntilPlayable
+			}
 			if s.IsPublic != nil {
 				room.Settings.IsPublic = *s.IsPublic
 			}
@@ -1035,7 +1136,7 @@ func (m *Manager) handleMessage(client *ws.Client, msg *incomingMessage) {
 		m.broadcastPublicRoomsLocked()
 
 	case "rematch":
-		room := m.requireHostRoomLocked(session)
+		room := m.roomForSessionLocked(session)
 		if room == nil || room.Status != "finished" {
 			return
 		}
@@ -1043,12 +1144,42 @@ func (m *Manager) handleMessage(client *ws.Client, msg *incomingMessage) {
 			m.sendLocked(session, map[string]any{"type": "error", "message": "Need at least 2 players for a rematch."})
 			return
 		}
+		if room.Mode == "random" {
+			seat := findSeatByToken(room, session.Token)
+			if seat == nil {
+				return
+			}
+			if room.rematchVotes == nil {
+				room.rematchVotes = make(map[string]struct{})
+			}
+			room.rematchVotes[seat.ID] = struct{}{}
+			connectedHumans := 0
+			allReady := true
+			for _, s := range room.Seats {
+				if !s.IsBot && s.Connected {
+					connectedHumans++
+					if _, voted := room.rematchVotes[s.ID]; !voted {
+						allReady = false
+					}
+				}
+			}
+			if connectedHumans == 0 || !allReady {
+				m.addSystemChatLocked(room, fmt.Sprintf("🔄 %s wants a rematch (%d/%d ready).", seat.Name, len(room.rematchVotes), connectedHumans))
+				m.broadcastRoomStateLocked(room, nil, false)
+				return
+			}
+		} else {
+			if m.requireHostRoomLocked(session) == nil {
+				return
+			}
+		}
 		if room.MatchWinnerID != nil {
 			for _, s := range room.Seats {
 				s.Score = 0
 			}
 			room.MatchWinnerID = nil
 		}
+		room.rematchVotes = make(map[string]struct{})
 		m.startRoomGameLocked(room, false)
 
 	case "play_card":
@@ -1267,6 +1398,9 @@ func (m *Manager) createRoomLocked(hostSession *Session, raw *RawSettings, mode 
 		if raw.JumpIn != nil {
 			settings.JumpIn = *raw.JumpIn
 		}
+		if raw.DrawUntilPlayable != nil {
+			settings.DrawUntilPlayable = *raw.DrawUntilPlayable
+		}
 		if raw.TargetScore != nil && isAllowedTargetScore(*raw.TargetScore) {
 			settings.TargetScore = *raw.TargetScore
 		}
@@ -1288,6 +1422,7 @@ func (m *Manager) createRoomLocked(hostSession *Session, raw *RawSettings, mode 
 		Settings:       settings,
 		Seats:          []*Seat{hostSeat},
 		Spectators:     make([]*Spectator, 0),
+		rematchVotes:   make(map[string]struct{}),
 		Chat:           make([]ChatMessage, 0),
 		unoTimers:      make(map[string]*unoTimerHandle),
 		CreatedAt:      now,
@@ -1486,6 +1621,7 @@ func (m *Manager) getPlayerGameContextLocked(session *Session) (*Room, *Seat) {
 func (m *Manager) startRoomGameLocked(room *Room, includeChat bool) {
 	m.clearAllTimersLocked(room)
 	room.Status = "playing"
+	room.rematchVotes = make(map[string]struct{})
 	room.LastActivityAt = time.Now().UnixMilli()
 
 	infos := make([]uno.PlayerInfo, len(room.Seats))
@@ -1502,12 +1638,13 @@ func (m *Manager) startRoomGameLocked(room *Room, includeChat bool) {
 	stack := room.Settings.Stacking
 	chal := room.Settings.ChallengeWild4
 	room.Game = uno.CreateGame(infos, uno.CreateOptions{
-		StartingHandSize: room.Settings.StartingHandSize,
-		Stacking:         &stack,
-		ChallengeWild4:   &chal,
-		SevenZero:        room.Settings.SevenZero,
-		JumpIn:           room.Settings.JumpIn,
-		UnoGraceMs:       uno.DefaultUnoGraceMs,
+		StartingHandSize:  room.Settings.StartingHandSize,
+		Stacking:          &stack,
+		ChallengeWild4:    &chal,
+		SevenZero:         room.Settings.SevenZero,
+		JumpIn:            room.Settings.JumpIn,
+		DrawUntilPlayable: room.Settings.DrawUntilPlayable,
+		UnoGraceMs:        uno.DefaultUnoGraceMs,
 	}, time.Now().UnixMilli())
 
 	m.addSystemChatLocked(room, "Round started! Good luck!")
@@ -1541,7 +1678,7 @@ func (m *Manager) handleEngineEventsLocked(room *Room, events []uno.Event) {
 			if m.statsStore != nil && len(room.Game.RoundScores) > 0 {
 				outcomes := make([]store.RoundOutcome, len(room.Game.RoundScores))
 				for i, r := range room.Game.RoundScores {
-					outcomes[i] = store.RoundOutcome{ID: r.ID, HandPoints: r.HandPoints, IsWinner: r.IsWinner}
+					outcomes[i] = store.RoundOutcome{ID: r.ID, HandPoints: r.HandPoints, IsWinner: r.IsWinner, MaxStack: r.MaxStack}
 				}
 				parts := make([]store.RoundParticipant, len(room.Seats))
 				for i, s := range room.Seats {
@@ -1926,6 +2063,11 @@ func (m *Manager) buildRoomPayloadLocked(room *Room, viewerSeatID string, isSpec
 		mode = "friends"
 	}
 
+	votes := make([]string, 0, len(room.rematchVotes))
+	for id := range room.rematchVotes {
+		votes = append(votes, id)
+	}
+
 	payload := RoomPayload{
 		ID:             room.ID,
 		Mode:           mode,
@@ -1935,6 +2077,7 @@ func (m *Manager) buildRoomPayloadLocked(room *Room, viewerSeatID string, isSpec
 		Status:         room.Status,
 		Settings:       room.Settings,
 		MatchWinnerID:  room.MatchWinnerID,
+		RematchVotes:   votes,
 		TurnDeadlineAt: room.TurnDeadlineAt,
 		Seats:          seats,
 		Spectators:     specs,

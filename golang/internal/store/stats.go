@@ -12,23 +12,29 @@ import (
 
 // PlayerStats represents persisted statistics for a player session token.
 type PlayerStats struct {
-	Token       string `json:"token"`
-	Name        string `json:"name"`
-	Avatar      string `json:"avatar"`
-	Wins        int    `json:"wins"`
-	GamesPlayed int    `json:"games_played"`
-	UnoCatches  int    `json:"uno_catches"`
-	TotalPoints int    `json:"total_points"`
+	Token         string `json:"token"`
+	Name          string `json:"name"`
+	Avatar        string `json:"avatar"`
+	Wins          int    `json:"wins"`
+	GamesPlayed   int    `json:"games_played"`
+	UnoCatches    int    `json:"uno_catches"`
+	TotalPoints   int    `json:"total_points"`
+	CurrentStreak int    `json:"current_streak"`
+	BestStreak    int    `json:"best_streak"`
+	BiggestStack  int    `json:"biggest_stack"`
 }
 
 // LeaderboardEntry represents one row in the public top players leaderboard.
 type LeaderboardEntry struct {
-	Name        string `json:"name"`
-	Avatar      string `json:"avatar"`
-	Wins        int    `json:"wins"`
-	GamesPlayed int    `json:"games_played"`
-	UnoCatches  int    `json:"uno_catches"`
-	TotalPoints int    `json:"total_points"`
+	Name          string `json:"name"`
+	Avatar        string `json:"avatar"`
+	Wins          int    `json:"wins"`
+	GamesPlayed   int    `json:"games_played"`
+	UnoCatches    int    `json:"uno_catches"`
+	TotalPoints   int    `json:"total_points"`
+	CurrentStreak int    `json:"current_streak"`
+	BestStreak    int    `json:"best_streak"`
+	BiggestStack  int    `json:"biggest_stack"`
 }
 
 // RoundParticipant carries minimal seat info needed to record round outcomes.
@@ -45,6 +51,7 @@ type RoundOutcome struct {
 	ID         string
 	HandPoints int
 	IsWinner   bool
+	MaxStack   int
 }
 
 // StatsStore persists player stats and leaderboard rankings in SQLite.
@@ -70,7 +77,6 @@ func NewStatsStore(dbPath string) (*StatsStore, error) {
 	if err != nil {
 		return nil, err
 	}
-	// SQLite works most reliably (and preserves :memory: across calls) with 1 connection.
 	db.SetMaxOpenConns(1)
 
 	if _, err := db.Exec(`PRAGMA busy_timeout = 5000;`); err != nil {
@@ -87,6 +93,9 @@ func NewStatsStore(dbPath string) (*StatsStore, error) {
 		games_played INTEGER NOT NULL DEFAULT 0,
 		uno_catches INTEGER NOT NULL DEFAULT 0,
 		total_points INTEGER NOT NULL DEFAULT 0,
+		current_streak INTEGER NOT NULL DEFAULT 0,
+		best_streak INTEGER NOT NULL DEFAULT 0,
+		biggest_stack INTEGER NOT NULL DEFAULT 0,
 		updated_at INTEGER NOT NULL
 	);`
 	if _, err := db.Exec(schema); err != nil {
@@ -94,7 +103,41 @@ func NewStatsStore(dbPath string) (*StatsStore, error) {
 		return nil, err
 	}
 
+	if err := ensureColumn(db, "player_stats", "current_streak", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	if err := ensureColumn(db, "player_stats", "best_streak", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	if err := ensureColumn(db, "player_stats", "biggest_stack", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+
 	return &StatsStore{db: db}, nil
+}
+
+func ensureColumn(db *sql.DB, table, column, def string) error {
+	rows, err := db.Query("PRAGMA table_info(" + table + ");")
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var cid int
+		var name, ctype string
+		var notnull int
+		var dflt sql.NullString
+		var pk int
+		if err := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); err == nil && name == column {
+			return nil
+		}
+	}
+	_, err = db.Exec("ALTER TABLE " + table + " ADD COLUMN " + column + " " + def + ";")
+	return err
 }
 
 // UpsertProfile creates or updates a player's display name and avatar.
@@ -114,7 +157,7 @@ func (s *StatsStore) UpsertProfile(token, name, avatar string) {
 	`, token, name, avatar, time.Now().UnixMilli())
 }
 
-// RecordRoundResult records win/game counts and points for non-bot participants.
+// RecordRoundResult records win/game counts, points, streaks, and peak stack for non-bot participants.
 func (s *StatsStore) RecordRoundResult(outcomes []RoundOutcome, seats []RoundParticipant) {
 	if s == nil {
 		return
@@ -140,16 +183,22 @@ func (s *StatsStore) RecordRoundResult(outcomes []RoundOutcome, seats []RoundPar
 			pts = row.HandPoints
 		}
 		_, _ = s.db.Exec(`
-			INSERT INTO player_stats (token, name, avatar, wins, games_played, total_points, updated_at)
-			VALUES (?, ?, ?, ?, 1, ?, ?)
+			INSERT INTO player_stats (
+				token, name, avatar, wins, games_played, total_points,
+				current_streak, best_streak, biggest_stack, updated_at
+			)
+			VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?, ?)
 			ON CONFLICT(token) DO UPDATE SET
 				name = excluded.name,
 				avatar = excluded.avatar,
 				wins = wins + excluded.wins,
 				games_played = games_played + 1,
 				total_points = total_points + excluded.total_points,
+				best_streak = MAX(best_streak, CASE WHEN excluded.wins = 1 THEN current_streak + 1 ELSE best_streak END),
+				current_streak = CASE WHEN excluded.wins = 1 THEN current_streak + 1 ELSE 0 END,
+				biggest_stack = MAX(biggest_stack, excluded.biggest_stack),
 				updated_at = excluded.updated_at;
-		`, seat.Token, seat.Name, seat.Avatar, won, pts, now)
+		`, seat.Token, seat.Name, seat.Avatar, won, pts, won, won, row.MaxStack, now)
 	}
 }
 
@@ -177,10 +226,10 @@ func (s *StatsStore) GetPlayerStats(token string) *PlayerStats {
 
 	var st PlayerStats
 	err := s.db.QueryRow(`
-		SELECT token, name, avatar, wins, games_played, uno_catches, total_points
+		SELECT token, name, avatar, wins, games_played, uno_catches, total_points, current_streak, best_streak, biggest_stack
 		FROM player_stats
 		WHERE token = ?;
-	`, token).Scan(&st.Token, &st.Name, &st.Avatar, &st.Wins, &st.GamesPlayed, &st.UnoCatches, &st.TotalPoints)
+	`, token).Scan(&st.Token, &st.Name, &st.Avatar, &st.Wins, &st.GamesPlayed, &st.UnoCatches, &st.TotalPoints, &st.CurrentStreak, &st.BestStreak, &st.BiggestStack)
 	if err != nil {
 		return nil
 	}
@@ -201,7 +250,7 @@ func (s *StatsStore) GetLeaderboard(limit int) []LeaderboardEntry {
 	defer s.mu.Unlock()
 
 	rows, err := s.db.Query(`
-		SELECT name, avatar, wins, games_played, uno_catches, total_points
+		SELECT name, avatar, wins, games_played, uno_catches, total_points, current_streak, best_streak, biggest_stack
 		FROM player_stats
 		WHERE games_played > 0
 		ORDER BY wins DESC, total_points DESC, games_played ASC
@@ -214,7 +263,7 @@ func (s *StatsStore) GetLeaderboard(limit int) []LeaderboardEntry {
 
 	for rows.Next() {
 		var e LeaderboardEntry
-		if err := rows.Scan(&e.Name, &e.Avatar, &e.Wins, &e.GamesPlayed, &e.UnoCatches, &e.TotalPoints); err == nil {
+		if err := rows.Scan(&e.Name, &e.Avatar, &e.Wins, &e.GamesPlayed, &e.UnoCatches, &e.TotalPoints, &e.CurrentStreak, &e.BestStreak, &e.BiggestStack); err == nil {
 			entries = append(entries, e)
 		}
 	}

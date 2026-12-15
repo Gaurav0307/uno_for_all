@@ -360,6 +360,35 @@ class RoomManager {
         });
         break;
       }
+      case 'switch_token': {
+        const nextToken = typeof msg.token === 'string' ? msg.token.trim() : '';
+        if (!nextToken || nextToken.length < 8 || nextToken.length > 64) {
+          this._send(session, { type: 'error', message: 'Invalid Profile Sync Code (must be 8–64 chars).' });
+          return;
+        }
+        this._leaveCurrentRoom(session);
+        this._removeFromQueue(session.token);
+        const existingStats = this.statsStore ? this.statsStore.getPlayerStats(nextToken) : null;
+        if (session.token !== nextToken) {
+          session.connected = false;
+          session.ws = null;
+        }
+        const nextSession = this._getOrCreateSession(
+          ws,
+          nextToken,
+          existingStats ? existingStats.name : session.name,
+          existingStats ? existingStats.avatar : session.avatar
+        );
+        this._send(nextSession, {
+          type: 'welcome',
+          token: nextSession.token,
+          profile: { name: nextSession.name, avatar: nextSession.avatar },
+          myStats: this.statsStore ? this.statsStore.getPlayerStats(nextSession.token) : null,
+          publicRooms: this._getPublicRoomSummaries(),
+          restored: Boolean(existingStats),
+        });
+        break;
+      }
       case 'get_leaderboard': {
         this._send(session, {
           type: 'leaderboard',
@@ -487,9 +516,41 @@ class RoomManager {
       }
       case 'join_seat': {
         const room = session.roomId ? this.rooms.get(session.roomId) : null;
-        if (!room || room.status === 'playing') return;
+        if (!room) return;
         const specIdx = room.spectators.findIndex((sp) => sp.token === session.token);
         if (specIdx === -1) return;
+
+        if (room.status === 'playing' && room.game) {
+          const botSeat =
+            room.seats.find((s) => s.isBot && !s.token && s.name.endsWith(' (Bot)')) ||
+            room.seats.find((s) => s.isBot);
+          if (!botSeat) {
+            this._send(session, { type: 'error', message: 'No Robot seats available to take over right now.' });
+            return;
+          }
+          room.spectators.splice(specIdx, 1);
+          const oldName = botSeat.name;
+          botSeat.isBot = false;
+          botSeat.token = session.token;
+          botSeat.name = session.name;
+          botSeat.avatar = session.avatar;
+          botSeat.connected = true;
+          const gp = room.game.players.find((p) => p.id === botSeat.id);
+          if (gp) {
+            gp.isBot = false;
+            gp.name = session.name;
+            gp.avatar = session.avatar;
+          }
+          this._addSystemChat(room, `🔄 ${session.name} took over ${oldName}'s seat!`);
+          const current = uno.getCurrentPlayer(room.game);
+          if (current && current.id === botSeat.id) {
+            this._scheduleNextAutomation(room);
+          }
+          this._sendRoomStateToSession(session, room, botSeat.id, false, null, true);
+          this._broadcastRoomState(room);
+          break;
+        }
+
         if (room.seats.length >= room.settings.maxPlayers) {
           this._send(session, { type: 'error', message: 'No open player seats right now.' });
           return;
@@ -600,6 +661,7 @@ class RoomManager {
         if (s.challengeWild4 !== undefined) room.settings.challengeWild4 = Boolean(s.challengeWild4);
         if (s.sevenZero !== undefined) room.settings.sevenZero = Boolean(s.sevenZero);
         if (s.jumpIn !== undefined) room.settings.jumpIn = Boolean(s.jumpIn);
+        if (s.drawUntilPlayable !== undefined) room.settings.drawUntilPlayable = Boolean(s.drawUntilPlayable);
         if (s.isPublic !== undefined) room.settings.isPublic = Boolean(s.isPublic);
         if (s.targetScore !== undefined && [0, 200, 500].includes(Number(s.targetScore))) {
           room.settings.targetScore = Number(s.targetScore);
@@ -624,16 +686,34 @@ class RoomManager {
         break;
       }
       case 'rematch': {
-        const room = this._requireHostRoom(session);
+        const room = session.roomId ? this.rooms.get(session.roomId) : null;
         if (!room || room.status !== 'finished') return;
         if (room.seats.length < 2) {
           this._send(session, { type: 'error', message: 'Need at least 2 players for a rematch.' });
           return;
         }
+        if (room.mode === 'random') {
+          const seat = room.seats.find((s) => s.token === session.token);
+          if (!seat) return;
+          if (!room.rematchVotes) room.rematchVotes = new Set();
+          if (!room.rematchVotes.has(seat.id)) {
+            room.rematchVotes.add(seat.id);
+          }
+          const humanSeats = room.seats.filter((s) => !s.isBot && s.connected);
+          const allReady = humanSeats.length > 0 && humanSeats.every((s) => room.rematchVotes.has(s.id));
+          if (!allReady) {
+            this._addSystemChat(room, `🔄 ${seat.name} wants a rematch (${room.rematchVotes.size}/${humanSeats.length} ready).`);
+            this._broadcastRoomState(room);
+            return;
+          }
+        } else {
+          if (!this._requireHostRoom(session)) return;
+        }
         if (room.matchWinnerId) {
           for (const s of room.seats) s.score = 0;
           room.matchWinnerId = null;
         }
+        room.rematchVotes = new Set();
         this._startRoomGame(room);
         break;
       }
@@ -821,6 +901,7 @@ class RoomManager {
         challengeWild4: rawSettings.challengeWild4 !== undefined ? Boolean(rawSettings.challengeWild4) : true,
         sevenZero: Boolean(rawSettings.sevenZero),
         jumpIn: Boolean(rawSettings.jumpIn),
+        drawUntilPlayable: Boolean(rawSettings.drawUntilPlayable),
         targetScore: [0, 200, 500].includes(Number(rawSettings.targetScore))
           ? Number(rawSettings.targetScore)
           : 500,
@@ -831,6 +912,7 @@ class RoomManager {
       },
       seats: [hostSeat],
       spectators: [],
+      rematchVotes: new Set(),
       matchWinnerId: null,
       game: null,
       chat: [],
@@ -974,6 +1056,7 @@ class RoomManager {
   _startRoomGame(room, includeChat = false) {
     this._clearAllTimers(room);
     room.status = 'playing';
+    room.rematchVotes = new Set();
     room.lastActivityAt = Date.now();
     room.game = uno.createGame(room.seats, {
       startingHandSize: room.settings.startingHandSize,
@@ -981,6 +1064,7 @@ class RoomManager {
       challengeWild4: room.settings.challengeWild4,
       sevenZero: room.settings.sevenZero,
       jumpIn: room.settings.jumpIn,
+      drawUntilPlayable: room.settings.drawUntilPlayable,
       unoGraceMs: 5000,
     });
     this._addSystemChat(room, 'Round started! Good luck!');
@@ -1255,6 +1339,7 @@ class RoomManager {
       status: room.status,
       settings: room.settings,
       matchWinnerId: room.matchWinnerId,
+      rematchVotes: Array.from(room.rematchVotes || []),
       turnDeadlineAt: room.turnDeadlineAt,
       seats: room.seats.map((s) => ({
         id: s.id,

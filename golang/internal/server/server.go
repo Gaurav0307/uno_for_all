@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"path"
+	"runtime"
 	"strings"
 	"time"
 
@@ -119,12 +120,16 @@ func (s *Server) Close() error {
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
-	roomsCount, queueCount := s.RoomManager.HealthCounts()
+	roomsCount, byMode, queueCount := s.RoomManager.HealthStats()
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	_ = json.NewEncoder(w).Encode(map[string]any{
-		"ok":    true,
-		"rooms": roomsCount,
-		"queue": queueCount,
+		"ok":          true,
+		"engine":      "go",
+		"rooms":       roomsCount,
+		"roomsByMode": byMode,
+		"queue":       queueCount,
+		"wsClients":   s.WS.ClientCount(),
+		"goroutines":  runtime.NumGoroutine(),
 	})
 }
 

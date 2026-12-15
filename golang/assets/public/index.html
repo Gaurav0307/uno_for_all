@@ -264,6 +264,10 @@
               <span>Jump-In</span>
             </label>
             <label class="setting-item checkbox-item">
+              <input type="checkbox" id="lobby-set-drawuntil" />
+              <span>Draw Until Playable</span>
+            </label>
+            <label class="setting-item checkbox-item">
               <input type="checkbox" id="lobby-set-public" />
               <span>Public Room</span>
             </label>
@@ -306,11 +310,17 @@
       <div class="action-banner" id="game-action-banner">Welcome to UNO Arena!</div>
 
       <div class="topbar-right">
-        <select id="select-theme" class="theme-select" title="Table Theme">
-          <option value="theme-emerald">Emerald Felt</option>
-          <option value="theme-obsidian">Midnight Slate</option>
-          <option value="theme-crimson">Royal Velvet</option>
-        </select>
+        <div class="theme-picker" id="theme-picker">
+          <button type="button" id="select-theme" class="btn btn-secondary theme-select" title="Table Theme" aria-haspopup="true" aria-expanded="false">
+            <span id="theme-label">Emerald Felt</span> <span aria-hidden="true">▾</span>
+          </button>
+          <div id="theme-menu" class="theme-menu card-panel" hidden>
+            <button type="button" data-theme="theme-emerald">🟢 Emerald Felt</button>
+            <button type="button" data-theme="theme-obsidian">⚫ Midnight Slate</button>
+            <button type="button" data-theme="theme-crimson">🟣 Royal Velvet</button>
+          </div>
+        </div>
+        <button class="icon-btn" id="btn-toggle-history" title="Recent Turns">📜</button>
         <button class="icon-btn" id="btn-game-rules" title="Rules">?</button>
         <button class="icon-btn" id="btn-mute-game" title="Toggle Sound">🔊</button>
         <button class="btn btn-secondary chat-toggle-btn" id="btn-toggle-chat">
@@ -322,6 +332,13 @@
     <div class="game-layout">
       <!-- Felt Tabletop Arena -->
       <div class="table-arena">
+        <div id="turn-history-popover" class="turn-history-popover card-panel" hidden>
+          <div class="history-head">
+            <strong>Recent Turns</strong>
+            <button type="button" id="btn-close-history" class="btn-mini">✕</button>
+          </div>
+          <div id="turn-history-list" class="turn-history-list"></div>
+        </div>
         <div class="seat-slot seat-top" id="seat-top">
           <div id="table-status-pill" class="table-status-pill">Welcome to UNO Arena!</div>
           <div id="opponent-top" class="opponent-slot"></div>
@@ -487,6 +504,18 @@
     <div class="modal-card leaderboard-card">
       <h3>🏆 UNO Arena Leaderboard</h3>
       <div id="my-stats-summary" class="my-stats-summary"></div>
+      <div class="sync-code-box" id="sync-code-box">
+        <div class="sync-code-row">
+          <span class="muted">Profile Sync Code:</span>
+          <input id="sync-code-display" class="sync-code-input" type="text" readonly value="" placeholder="Connect online..." aria-label="Your Profile Sync Code" />
+          <button type="button" id="btn-copy-sync-code" class="btn-mini">Copy</button>
+        </div>
+        <div class="sync-import-row">
+          <input id="input-import-sync-code" type="text" maxlength="64" placeholder="Paste Sync Code to restore stats on another browser..." />
+          <button type="button" id="btn-paste-sync-code" class="btn btn-ghost">Paste</button>
+          <button type="button" id="btn-import-sync-code" class="btn btn-secondary">Restore</button>
+        </div>
+      </div>
       <div id="leaderboard-list" class="scoreboard"></div>
       <button id="btn-close-leaderboard" class="btn btn-primary">Close</button>
     </div>
@@ -501,6 +530,7 @@
         <li><strong>UNO! Button (+2 Penalty):</strong> Press <strong>UNO!</strong> when you have <strong>2 cards</strong> (before playing) or within 5s of hitting your <strong>last card</strong>, or take <strong>+2 penalty cards</strong>!</li>
         <li><strong>Wild +4 Challenge:</strong> When enabled, challenge an incoming Wild +4 if you think they had a matching color (+4 back to them if guilty, +6 to you if legal).</li>
         <li><strong>7-0 &amp; Jump-In:</strong> Optional room rules where <strong>7</strong> swaps hands, <strong>0</strong> rotates all hands, and exact duplicate cards (highlighted in cyan) can <strong>Jump-In</strong> out of turn!</li>
+        <li><strong>Draw Until Playable:</strong> Optional rule that keeps drawing cards until you find a playable card.</li>
         <li><strong>Offline Solo Mode:</strong> Play vs Robots anytime even when disconnected.</li>
         <li><strong>Shortcuts:</strong> Press <kbd>U</kbd> for UNO! and <kbd>D</kbd> to draw.</li>
       </ul>

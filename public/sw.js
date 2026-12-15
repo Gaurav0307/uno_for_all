@@ -1,6 +1,6 @@
 'use strict';
 
-const CACHE_NAME = 'uno-arena-v3';
+const CACHE_NAME = 'uno-arena-v4';
 const APP_SHELL = [
   '/',
   '/index.html',

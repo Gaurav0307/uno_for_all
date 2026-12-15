@@ -451,3 +451,113 @@ test('Delta chat broadcasts include chat on room entry and omit chat on mid-game
     await srv.close();
   }
 });
+
+
+test('Health diagnostics, mid-game bot seat takeover, random vote rematch, and streaks/sync restore work end-to-end', async () => {
+  const srv = createUnoServer({ dbPath: ':memory:' });
+  await new Promise((r) => srv.httpServer.listen(0, '127.0.0.1', r));
+  const { port } = srv.httpServer.address();
+
+  const p1 = await connectClient(port, 'AcePlayer');
+  const p2 = await connectClient(port, 'BetaPlayer');
+  const watcher = await connectClient(port, 'DropInFriend');
+
+  try {
+    // 1. Extended /api/health diagnostics
+    const healthRes = await fetch(`http://127.0.0.1:${port}/api/health`);
+    const health = await healthRes.json();
+    assert.equal(health.engine, 'node');
+    assert.ok(health.roomsByMode && typeof health.wsClients === 'number');
+
+    // 2. Random matchmaking -> finish round -> vote rematch requires both human players
+    p1.send('join_matchmaking', { preferredSize: 2 });
+    p2.send('join_matchmaking', { preferredSize: 2 });
+    const matchState1 = await p1.waitFor((m) => m.type === 'room_state' && m.room.status === 'playing');
+    await p2.waitFor((m) => m.type === 'room_state' && m.room.status === 'playing');
+    const randRoomId = matchState1.room.id;
+
+    const randRoom = srv.roomManager.rooms.get(randRoomId);
+    randRoom.game.discardPile = [{ id: 'top1', color: 'red', value: '5' }];
+    randRoom.game.activeColor = 'red';
+    randRoom.game.currentIndex = 0;
+    randRoom.game.players[0].hand = [
+      { id: 'd2', color: 'red', value: 'draw2' },
+      { id: 'win1', color: 'blue', value: 'draw2' },
+    ];
+    p1.send('play_card', { cardId: 'd2' });
+    await p1.waitFor((m) => m.type === 'room_state' && m.room.game.pendingDrawCount === 2);
+    // Win directly for clean streak + maxStack check
+    randRoom.game.currentIndex = 0;
+    randRoom.game.pendingDrawCount = 0;
+    randRoom.game.players[0].hand = [{ id: 'win1', color: 'red', value: '9' }];
+    randRoom.game.players[0].saidUno = true;
+    randRoom.game.players[0].unoVulnerable = false;
+    p1.send('play_card', { cardId: 'win1' });
+    await p1.waitFor((m) => m.type === 'room_state' && m.room.status === 'finished');
+
+    // First vote updates rematchVotes without starting yet
+    p1.send('rematch');
+    const votedState = await p2.waitFor(
+      (m) => m.type === 'room_state' && Array.isArray(m.room.rematchVotes) && m.room.rematchVotes.length === 1
+    );
+    assert.equal(votedState.room.status, 'finished');
+
+    // Second vote launches fresh round
+    p2.send('rematch');
+    const restarted = await p1.waitFor((m) => m.type === 'room_state' && m.room.status === 'playing');
+    assert.equal(restarted.room.id, randRoomId);
+
+    // 3. Spectator mid-game takes over a Robot seat cleanly
+    p1.send('leave_room');
+    p2.send('leave_room');
+    await p1.waitFor((m) => m.type === 'left_room');
+
+    p1.send('create_room', { settings: { maxPlayers: 3, isPublic: false } });
+    const friendCreated = await p1.waitFor(
+      (m) => m.type === 'room_state' && m.room.mode === 'friends' && m.room.status === 'waiting'
+    );
+    const friendRoomId = friendCreated.room.id;
+    p1.send('add_bot', { difficulty: 'smart' });
+    p1.send('add_bot', { difficulty: 'smart' });
+    await p1.waitFor((m) => m.type === 'room_state' && m.room.seats.length === 3);
+    p1.send('start_game');
+    await p1.waitFor((m) => m.type === 'room_state' && m.room.status === 'playing');
+
+    watcher.send('join_room', { roomId: friendRoomId });
+    await watcher.waitFor((m) => m.type === 'room_state' && m.room.isSpectator === true);
+
+    watcher.send('join_seat');
+    const takenSeat = await watcher.waitFor(
+      (m) => m.type === 'room_state' && m.room.isSpectator === false
+    );
+    assert.equal(takenSeat.room.spectators.length, 0);
+    const myPlayer = takenSeat.room.game.players.find((pl) => pl.id === takenSeat.room.mySeatId);
+    assert.ok(Array.isArray(myPlayer.hand) && myPlayer.hand.length >= 1);
+
+    // 4. Streak + Biggest Stack persisted & restorable via switch_token
+    const p1Token = p1.welcome.token;
+    const stats = srv.statsStore.getPlayerStats(p1Token);
+    assert.equal(stats.wins, 1);
+    assert.equal(stats.current_streak, 1);
+    assert.equal(stats.best_streak, 1);
+    assert.ok(stats.biggest_stack >= 2);
+
+    const freshDevice = await connectClient(port, 'NewBrowser');
+    try {
+      freshDevice.send('switch_token', { token: p1Token });
+      const restored = await freshDevice.waitFor(
+        (m) => m.type === 'welcome' && m.restored === true
+      );
+      assert.equal(restored.token, p1Token);
+      assert.equal(restored.myStats.wins, 1);
+      assert.equal(restored.myStats.best_streak, 1);
+    } finally {
+      freshDevice.close();
+    }
+  } finally {
+    p1.close();
+    p2.close();
+    watcher.close();
+    await srv.close();
+  }
+});

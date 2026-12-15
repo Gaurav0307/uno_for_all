@@ -302,3 +302,26 @@ test('Jump-In rule allows out-of-turn exact duplicate play', () => {
   assert.equal(game.players[2].hand.length, 1);
   assert.equal(uno.getCurrentPlayer(game).id, 'p1');
 });
+
+
+test('Draw-Until-Playable keeps drawing until finding a playable card and records history', () => {
+  const game = uno.createGame(makePlayers(2), { drawUntilPlayable: true });
+  game.discardPile = [{ id: 'top', color: 'red', value: '5' }];
+  game.activeColor = 'red';
+  game.currentIndex = 0;
+  game.players[0].hand = [{ id: 'h1', color: 'blue', value: '9' }];
+  // drawPile pops from the end, so put 2 unplayable blue cards last and 1 red card underneath
+  game.drawPile = [
+    { id: 'd_match', color: 'red', value: '1' },
+    { id: 'd_miss2', color: 'yellow', value: '3' },
+    { id: 'd_miss1', color: 'green', value: '8' },
+  ];
+
+  const res = uno.drawCard(game, 'p1');
+  assert.equal(res.ok, true);
+  assert.equal(res.canPlayDrawn, true);
+  assert.equal(res.drawn.length, 3);
+  assert.equal(game.drawnCardId, 'd_match');
+  assert.equal(game.players[0].hand.length, 4);
+  assert.ok(Array.isArray(game.history) && game.history.length >= 2);
+});
