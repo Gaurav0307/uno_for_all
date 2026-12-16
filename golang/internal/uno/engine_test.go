@@ -351,3 +351,39 @@ func TestDrawUntilPlayableAndHistory(t *testing.T) {
 		t.Fatalf("expected history entries >= 2, got %d", len(view.History))
 	}
 }
+
+
+func TestBotArchetypesBlufferAndHoarder(t *testing.T) {
+	players := []PlayerInfo{
+		{ID: "b1", Name: "BluffBot", IsBot: true, Difficulty: "bluffer", Avatar: "🤖"},
+		{ID: "h1", Name: "HoardBot", IsBot: true, Difficulty: "hoarder", Avatar: "🦾"},
+	}
+	g1 := CreateGame(players, CreateOptions{}, 1000)
+	g1.DiscardPile = []Card{{ID: "top", Color: "red", Value: "5"}}
+	g1.ActiveColor = "red"
+	g1.CurrentIndex = 0
+	g1.Players[0].Hand = []Card{
+		{ID: "r2", Color: "red", Value: "2"},
+		{ID: "w4", Color: "wild", Value: "wild4"},
+	}
+	if mv := ChooseBotMove(g1, "b1"); mv == nil || mv.CardID != "w4" {
+		t.Fatalf("expected bluffer to prioritize wild4, got %+v", mv)
+	}
+
+	g2 := CreateGame(players, CreateOptions{}, 1000)
+	g2.DiscardPile = []Card{{ID: "top", Color: "red", Value: "5"}}
+	g2.ActiveColor = "red"
+	g2.CurrentIndex = 1
+	g2.Players[1].Hand = []Card{
+		{ID: "r_d2", Color: "red", Value: "draw2"},
+		{ID: "r_9", Color: "red", Value: "9"},
+	}
+	if mv := ChooseBotMove(g2, "h1"); mv == nil || mv.CardID != "r_9" {
+		t.Fatalf("expected hoarder to save draw2 when opponent has 7 cards, got %+v", mv)
+	}
+
+	g2.Players[0].Hand = []Card{{ID: "x1", Color: "blue", Value: "1"}, {ID: "x2", Color: "green", Value: "2"}}
+	if mv := ChooseBotMove(g2, "h1"); mv == nil || mv.CardID != "r_d2" {
+		t.Fatalf("expected hoarder to play draw2 on threat, got %+v", mv)
+	}
+}

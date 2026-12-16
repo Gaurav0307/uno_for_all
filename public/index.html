@@ -42,7 +42,10 @@
         </div>
         <button class="icon-btn" id="btn-open-leaderboard" title="Leaderboard" aria-label="Leaderboard">🏆</button>
         <button class="icon-btn" id="btn-open-rules" title="How to Play" aria-label="How to Play">?</button>
-        <button class="icon-btn" id="btn-mute-home" title="Toggle Sound" aria-label="Toggle Sound">🔊</button>
+        <div class="volume-control" title="Sound Volume">
+          <button class="icon-btn" id="btn-mute-home" title="Toggle Sound" aria-label="Toggle Sound">🔊</button>
+          <input type="range" id="input-volume" class="volume-slider" min="0" max="100" value="80" aria-label="Sound Volume" />
+        </div>
       </div>
     </header>
 
@@ -107,13 +110,33 @@
             </select>
           </div>
           <div class="field-group">
-            <label for="select-bot-diff">Difficulty</label>
+            <label for="select-bot-diff">AI Persona</label>
             <select id="select-bot-diff">
-              <option value="smart" selected>Smart</option>
-              <option value="casual">Casual</option>
+              <option value="smart" selected>Smart (Tactical)</option>
+              <option value="casual">Casual (Relaxed)</option>
+              <option value="bluffer">Bluffer (Risky +4)</option>
+              <option value="hoarder">Hoarder (Saves Actions)</option>
             </select>
           </div>
         </div>
+        <details class="bot-rules-details" id="bot-rules-details">
+          <summary>⚙️ Custom House Rules</summary>
+          <div class="bot-rules-grid">
+            <label class="setting-item checkbox-item"><input type="checkbox" id="bot-set-stacking" checked /><span>Stack +2 / +4</span></label>
+            <label class="setting-item checkbox-item"><input type="checkbox" id="bot-set-challenge" checked /><span>Challenge +4</span></label>
+            <label class="setting-item checkbox-item"><input type="checkbox" id="bot-set-sevenzero" /><span>7-0 Swap</span></label>
+            <label class="setting-item checkbox-item"><input type="checkbox" id="bot-set-jumpin" /><span>Jump-In</span></label>
+            <label class="setting-item checkbox-item"><input type="checkbox" id="bot-set-drawuntil" /><span>Draw Until Playable</span></label>
+            <label class="setting-item">
+              <span>Target</span>
+              <select id="bot-set-target">
+                <option value="0">1 Round</option>
+                <option value="200">200 pts</option>
+                <option value="500" selected>500 pts</option>
+              </select>
+            </label>
+          </div>
+        </details>
         <button id="btn-play-bots" class="btn btn-accent btn-block">Start vs Robots</button>
       </article>
 
@@ -190,6 +213,7 @@
           <strong id="lobby-room-id">------</strong>
           <button id="btn-copy-code" class="btn-mini" title="Copy Room ID">Copy ID</button>
           <button id="btn-copy-link" class="btn-mini" title="Copy Invite Link">Copy Link</button>
+          <button id="btn-toggle-qr" class="btn-mini" title="Show Invite QR Code">QR</button>
         </div>
       </div>
       <div class="topbar-right">
@@ -206,6 +230,15 @@
           </div>
           <div id="host-bot-controls" class="inline-row">
             <button id="btn-add-smart-bot" class="btn btn-secondary">+ Add Robot</button>
+          </div>
+        </div>
+
+        <div id="lobby-qr-box" class="lobby-qr-box" hidden>
+          <div id="lobby-qr-svg" class="lobby-qr-svg"></div>
+          <div class="qr-meta">
+            <strong>📱 Scan to Join Table</strong>
+            <span class="muted">Point any phone camera to open the invite link</span>
+            <code id="lobby-qr-url"></code>
           </div>
         </div>
 
@@ -332,6 +365,9 @@
     <div class="game-layout">
       <!-- Felt Tabletop Arena -->
       <div class="table-arena">
+        <div id="reconnect-banner" class="reconnect-banner" hidden>
+          <span>📡 Connection lost — reconnecting to your seat (45s protection)...</span>
+        </div>
         <div id="turn-history-popover" class="turn-history-popover card-panel" hidden>
           <div class="history-head">
             <strong>Recent Turns</strong>
@@ -504,6 +540,7 @@
     <div class="modal-card leaderboard-card">
       <h3>🏆 UNO Arena Leaderboard</h3>
       <div id="my-stats-summary" class="my-stats-summary"></div>
+      <div id="my-badges-row" class="badges-row" hidden></div>
       <div class="sync-code-box" id="sync-code-box">
         <div class="sync-code-row">
           <span class="muted">Profile Sync Code:</span>
@@ -540,6 +577,7 @@
 
   <script src="/unoEngine.js"></script>
   <script src="sound.js"></script>
+  <script src="qr.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

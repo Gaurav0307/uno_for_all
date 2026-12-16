@@ -1,11 +1,12 @@
 'use strict';
 
-const CACHE_NAME = 'uno-arena-v4';
+const CACHE_NAME = 'uno-arena-v5';
 const APP_SHELL = [
   '/',
   '/index.html',
   '/styles.css',
   '/unoEngine.js',
+  '/qr.js',
   '/app.js',
   '/sound.js',
   '/manifest.json',

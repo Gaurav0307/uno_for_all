@@ -398,8 +398,11 @@ test('Per-IP message rate limit and stale session eviction work cleanly', async 
   try {
     // 3 messages allowed across the IP, 4th triggers rate-limit error
     c1.send('list_public_rooms');
+    await c1.waitFor((m) => m.type === 'public_rooms');
     c1.send('list_public_rooms');
+    await c1.waitFor((m) => m.type === 'public_rooms');
     c2.send('list_public_rooms');
+    await c2.waitFor((m) => m.type === 'public_rooms');
     c2.send('list_public_rooms');
     const errMsg = await c2.waitFor((m) => m.type === 'error');
     assert.match(errMsg.message, /Too many requests/i);
@@ -558,6 +561,113 @@ test('Health diagnostics, mid-game bot seat takeover, random vote rematch, and s
     p1.close();
     p2.close();
     watcher.close();
+    await srv.close();
+  }
+});
+
+
+test('Ping/pong RTT echo, bot persona rules, badges, and priority reclaim after 45s takeover', async () => {
+  const srv = createUnoServer({ dbPath: ':memory:' });
+  await new Promise((r) => srv.httpServer.listen(0, '127.0.0.1', r));
+  const { port } = srv.httpServer.address();
+
+  const alice = await connectClient(port, 'Alice');
+  const bob = await connectClient(port, 'Bob');
+  const aliceToken = alice.welcome.token;
+  const bobToken = bob.welcome.token;
+
+  try {
+    // 1. /qr.js served cleanly
+    const qrRes = await fetch(`http://127.0.0.1:${port}/qr.js`);
+    assert.equal(qrRes.status, 200);
+    assert.match(await qrRes.text(), /UnoQR/);
+
+    // 2. WebSocket ping -> pong echo
+    alice.send('ping', { ts: 98765 });
+    const pong = await alice.waitFor((m) => m.type === 'pong');
+    assert.equal(pong.ts, 98765);
+
+    // 3. Bluff Buster + Comeback Kid + First Win badges + 45s bot takeover reclaim
+    alice.send('create_room', { settings: { maxPlayers: 2, turnTimeSec: 0, challengeWild4: true } });
+    const created = await alice.waitFor((m) => m.type === 'room_state');
+    const roomId = created.room.id;
+
+    bob.send('join_room', { roomId });
+    await bob.waitFor((m) => m.type === 'room_state' && m.room.seats.length === 2);
+
+    alice.send('start_game');
+    await alice.waitFor((m) => m.type === 'room_state' && m.room.status === 'playing');
+
+    const room = srv.roomManager.rooms.get(roomId);
+    // Alice bluffs Wild+4 while holding Red 9 -> Bob challenges and unlocks bluff_buster!
+    room.game.discardPile = [{ id: 't0', color: 'red', value: '3' }];
+    room.game.activeColor = 'red';
+    room.game.currentIndex = 0;
+    room.game.players[0].hand = [
+      { id: 'w4', color: 'wild', value: 'wild4' },
+      { id: 'r9', color: 'red', value: '9' },
+      { id: 'r8', color: 'red', value: '8' },
+    ];
+    room.game.players[1].hand = [
+      { id: 'b1', color: 'blue', value: '1' },
+      { id: 'b2', color: 'blue', value: '2' },
+    ];
+    alice.send('play_card', { cardId: 'w4', chosenColor: 'blue' });
+    await bob.waitFor((m) => m.type === 'room_state' && m.room.game && m.room.game.pendingWild4Challenge);
+
+    bob.send('challenge_wild4');
+    await bob.waitFor(
+      (m) =>
+        m.type === 'room_state' &&
+        m.room.game &&
+        m.room.game.lastAction &&
+        m.room.game.lastAction.type === 'challenge_won'
+    );
+
+    const bobStatsAfterBluff = srv.statsStore.getPlayerStats(bobToken);
+    assert.ok(bobStatsAfterBluff.badges.includes('bluff_buster'));
+
+    // Disconnect Bob and trigger 45s bot takeover -> Bob reconnects with original token & reclaims seat!
+    bob.close();
+    await new Promise((r) => setTimeout(r, 40));
+    srv.roomManager._evictDisconnectedSeat(roomId, bobToken);
+    assert.equal(room.seats[1].isBot, true);
+    assert.equal(room.seats[1].formerToken, bobToken);
+
+    const bobReconnected = await new Promise((resolve, reject) => {
+      const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`);
+      const msgs = [];
+      ws.addEventListener('message', (ev) => msgs.push(JSON.parse(ev.data)));
+      ws.addEventListener('open', () => ws.send(JSON.stringify({ type: 'hello', token: bobToken, name: 'Bob' })));
+      ws.addEventListener('error', reject);
+      setTimeout(() => resolve({ ws, msgs }), 120);
+    });
+    try {
+      const reclaimedState = bobReconnected.msgs.find((m) => m.type === 'room_state');
+      assert.ok(reclaimedState);
+      assert.equal(reclaimedState.room.isSpectator, false);
+      assert.equal(room.seats[1].isBot, false);
+      assert.equal(room.seats[1].token, bobToken);
+    } finally {
+      bobReconnected.ws.close();
+    }
+
+    // Alice reaches maxHandSize >= 10 then wins -> earns comeback_kid & first_win
+    room.game.currentIndex = 0;
+    room.game.players[0].maxHandSize = 11;
+    room.game.players[0].hand = [{ id: 'win_last', color: 'blue', value: '7' }];
+    room.game.players[0].saidUno = true;
+    room.game.players[0].unoVulnerable = false;
+    room.game.activeColor = 'blue';
+    alice.send('play_card', { cardId: 'win_last' });
+    await alice.waitFor((m) => m.type === 'room_state' && m.room.status === 'finished');
+
+    const aliceStats = srv.statsStore.getPlayerStats(aliceToken);
+    assert.ok(aliceStats.badges.includes('first_win'));
+    assert.ok(aliceStats.badges.includes('comeback_kid'));
+  } finally {
+    alice.close();
+    bob.close();
     await srv.close();
   }
 });

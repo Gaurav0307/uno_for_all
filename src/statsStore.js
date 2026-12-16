@@ -4,6 +4,27 @@ const fs = require('fs');
 const path = require('path');
 const { DatabaseSync } = require('node:sqlite');
 
+function parseBadges(raw) {
+  if (!raw) return [];
+  try {
+    const arr = JSON.parse(raw);
+    return Array.isArray(arr) ? arr.filter((b) => typeof b === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+function evaluateBadges(existing, stats, extra = {}) {
+  const set = new Set(existing || []);
+  if ((stats.wins || 0) >= 1) set.add('first_win');
+  if ((stats.best_streak || 0) >= 3) set.add('hot_streak');
+  if ((stats.biggest_stack || 0) >= 6) set.add('stack_survivor');
+  if ((stats.uno_catches || 0) >= 3) set.add('quick_catch');
+  if (extra.comebackWin) set.add('comeback_kid');
+  if (extra.bluffCaught) set.add('bluff_buster');
+  return Array.from(set);
+}
+
 class StatsStore {
   constructor(dbPath) {
     const resolved = dbPath || path.join(__dirname, '..', 'data', 'uno_stats.db');
@@ -23,6 +44,7 @@ class StatsStore {
         current_streak INTEGER NOT NULL DEFAULT 0,
         best_streak INTEGER NOT NULL DEFAULT 0,
         biggest_stack INTEGER NOT NULL DEFAULT 0,
+        badges TEXT NOT NULL DEFAULT '[]',
         updated_at INTEGER NOT NULL
       );
     `);
@@ -41,6 +63,9 @@ class StatsStore {
     }
     if (!cols.has('biggest_stack')) {
       this.db.exec('ALTER TABLE player_stats ADD COLUMN biggest_stack INTEGER NOT NULL DEFAULT 0;');
+    }
+    if (!cols.has('badges')) {
+      this.db.exec("ALTER TABLE player_stats ADD COLUMN badges TEXT NOT NULL DEFAULT '[]';");
     }
 
     this._stmtUpsertProfile = this.db.prepare(`
@@ -76,14 +101,20 @@ class StatsStore {
       WHERE token = ?;
     `);
 
+    this._stmtUpdateBadges = this.db.prepare(`
+      UPDATE player_stats
+      SET badges = ?, updated_at = ?
+      WHERE token = ?;
+    `);
+
     this._stmtGetOne = this.db.prepare(`
-      SELECT token, name, avatar, wins, games_played, uno_catches, total_points, current_streak, best_streak, biggest_stack
+      SELECT token, name, avatar, wins, games_played, uno_catches, total_points, current_streak, best_streak, biggest_stack, badges
       FROM player_stats
       WHERE token = ?;
     `);
 
     this._stmtLeaderboard = this.db.prepare(`
-      SELECT name, avatar, wins, games_played, uno_catches, total_points, current_streak, best_streak, biggest_stack
+      SELECT name, avatar, wins, games_played, uno_catches, total_points, current_streak, best_streak, biggest_stack, badges
       FROM player_stats
       WHERE games_played > 0
       ORDER BY wins DESC, total_points DESC, games_played ASC
@@ -96,6 +127,13 @@ class StatsStore {
     this._stmtUpsertProfile.run(token, name, avatar, Date.now());
   }
 
+  _syncBadges(token, extra = {}) {
+    const row = this._stmtGetOne.get(token);
+    if (!row) return;
+    const next = evaluateBadges(parseBadges(row.badges), row, extra);
+    this._stmtUpdateBadges.run(JSON.stringify(next), Date.now(), token);
+  }
+
   recordRoundResult(roundScores, seats) {
     const now = Date.now();
     for (const row of roundScores) {
@@ -105,21 +143,35 @@ class StatsStore {
       const pts = row.isWinner ? row.handPoints : 0;
       const maxStack = Number(row.maxStack) || 0;
       this._stmtRecordRound.run(seat.token, seat.name, seat.avatar, won, pts, won, won, maxStack, now);
+      this._syncBadges(seat.token, {
+        comebackWin: Boolean(row.isWinner && (Number(row.maxHandSize) || 0) >= 10),
+      });
     }
   }
 
   recordUnoCatch(token) {
     if (!token) return;
     this._stmtRecordCatch.run(Date.now(), token);
+    this._syncBadges(token);
+  }
+
+  recordBluffCatch(token) {
+    if (!token) return;
+    this._syncBadges(token, { bluffCaught: true });
   }
 
   getPlayerStats(token) {
     if (!token) return null;
-    return this._stmtGetOne.get(token) || null;
+    const row = this._stmtGetOne.get(token);
+    if (!row) return null;
+    return { ...row, badges: parseBadges(row.badges) };
   }
 
   getLeaderboard(limit = 15) {
-    return this._stmtLeaderboard.all(limit);
+    return this._stmtLeaderboard.all(limit).map((row) => ({
+      ...row,
+      badges: parseBadges(row.badges),
+    }));
   }
 
   close() {

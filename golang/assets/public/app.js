@@ -35,7 +35,10 @@
     discardTrail: [],
     knownHandIds: new Set(),
     lastPlayedCardRect: null,
-    sortHand: false,
+    sortMode: 'none',
+    pingMs: null,
+    pingInterval: null,
+    qrOpen: false,
     confettiRaf: null,
     dealTimers: [],
   };
@@ -113,8 +116,21 @@
     }
   }
 
+  function clearPingTimer() {
+    if (state.pingInterval) {
+      clearInterval(state.pingInterval);
+      state.pingInterval = null;
+    }
+  }
+
+  function updateConnLabel(text) {
+    const label = $('conn-status').querySelector('.label');
+    if (label) label.textContent = text;
+  }
+
   // ---------- WebSocket Connection ----------
   function connect() {
+    clearPingTimer();
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     const wsUrl = `${proto}//${window.location.host}/ws`;
     const ws = new WebSocket(wsUrl);
@@ -122,18 +138,25 @@
 
     const pill = $('conn-status');
     pill.classList.remove('online', 'offline');
-    pill.querySelector('.label').textContent = 'Connecting...';
+    updateConnLabel('Connecting...');
 
     ws.addEventListener('open', () => {
       state.connected = true;
       pill.classList.add('online');
       pill.classList.remove('offline');
-      pill.querySelector('.label').textContent = 'Connected';
+      updateConnLabel('Connected');
+      const reconn = $('reconnect-banner');
+      if (reconn) reconn.hidden = true;
       send('hello', {
         token: state.token || undefined,
         name: state.profile.name,
         avatar: state.profile.avatar,
       });
+      send('ping', { ts: Date.now() });
+      clearPingTimer();
+      state.pingInterval = setInterval(() => {
+        if (state.connected) send('ping', { ts: Date.now() });
+      }, 10000);
     });
 
     ws.addEventListener('message', (ev) => {
@@ -143,14 +166,25 @@
       } catch {
         return;
       }
+      if (msg.type === 'pong') {
+        const rtt = Math.max(1, Date.now() - Number(msg.ts || Date.now()));
+        state.pingMs = rtt;
+        if (state.connected) updateConnLabel(`Connected (${rtt}ms)`);
+        return;
+      }
       handleServerMessage(msg);
     });
 
     ws.addEventListener('close', () => {
+      clearPingTimer();
       state.connected = false;
       pill.classList.remove('online');
       pill.classList.add('offline');
-      pill.querySelector('.label').textContent = 'Reconnecting...';
+      updateConnLabel('Reconnecting...');
+      const reconn = $('reconnect-banner');
+      if (reconn && state.room && !state.offlineMode) {
+        reconn.hidden = false;
+      }
       setTimeout(connect, 1800);
     });
   }
@@ -283,6 +317,7 @@
         state.discardTrail = [];
         state.knownHandIds = new Set();
         state.historyOpen = false;
+        state.qrOpen = false;
         $('turn-history-popover').hidden = true;
         $('modal-winner').hidden = true;
         $('modal-color-picker').hidden = true;
@@ -406,6 +441,26 @@
     if (syncEl) {
       syncEl.value = state.token || '';
     }
+    const badgesEl = $('my-badges-row');
+    if (badgesEl) {
+      const badgeCatalog = {
+        first_win: '🏆 First Victory',
+        hot_streak: '🔥 Hot Streak',
+        stack_survivor: '💥 Stack Master',
+        quick_catch: '👀 UNO Shark',
+        bluff_buster: '🕵️ Bluff Buster',
+        comeback_kid: '🚀 Comeback Kid',
+      };
+      const unlocked = (stats && Array.isArray(stats.badges) ? stats.badges : []).filter((id) => badgeCatalog[id]);
+      badgesEl.textContent = '';
+      badgesEl.hidden = unlocked.length === 0;
+      for (const id of unlocked) {
+        const chip = document.createElement('span');
+        chip.className = 'badge-pill';
+        chip.textContent = badgeCatalog[id];
+        badgesEl.appendChild(chip);
+      }
+    }
 
     const listEl = $('leaderboard-list');
     listEl.textContent = '';
@@ -441,13 +496,31 @@
     state.offlineUnoTimers = [];
   }
 
-  function startOfflineBotGame(botCount, difficulty) {
+  function getBotCustomSettings() {
+    const stackEl = $('bot-set-stacking');
+    const chalEl = $('bot-set-challenge');
+    const szEl = $('bot-set-sevenzero');
+    const jumpEl = $('bot-set-jumpin');
+    const drawEl = $('bot-set-drawuntil');
+    const targetEl = $('bot-set-target');
+    return {
+      stacking: stackEl ? stackEl.checked : true,
+      challengeWild4: chalEl ? chalEl.checked : true,
+      sevenZero: szEl ? szEl.checked : false,
+      jumpIn: jumpEl ? jumpEl.checked : false,
+      drawUntilPlayable: drawEl ? drawEl.checked : false,
+      targetScore: targetEl ? Number(targetEl.value) : 500,
+    };
+  }
+
+  function startOfflineBotGame(botCount, difficulty, customSettings = null) {
     if (!window.UnoEngine) {
       showToast('Offline engine unavailable.', 'error');
       return;
     }
     clearOfflineTimers();
     state.offlineMode = true;
+    const rules = customSettings || getBotCustomSettings();
     const botNames = ['NovaBot', 'PixelBot', 'EchoBot'];
     const botAvatars = ['🤖', '🦾', '👾'];
     const seats = [
@@ -484,11 +557,12 @@
       settings: {
         maxPlayers: seats.length,
         startingHandSize: 7,
-        stacking: true,
-        challengeWild4: true,
-        sevenZero: false,
-        jumpIn: false,
-        targetScore: 500,
+        stacking: rules.stacking,
+        challengeWild4: rules.challengeWild4,
+        sevenZero: rules.sevenZero,
+        jumpIn: rules.jumpIn,
+        drawUntilPlayable: rules.drawUntilPlayable,
+        targetScore: rules.targetScore,
         isPublic: false,
         turnTimeSec: 0,
       },
@@ -501,8 +575,11 @@
     };
     state.offlineGame = window.UnoEngine.createGame(seats, {
       startingHandSize: 7,
-      stacking: true,
-      challengeWild4: true,
+      stacking: rules.stacking,
+      challengeWild4: rules.challengeWild4,
+      sevenZero: rules.sevenZero,
+      jumpIn: rules.jumpIn,
+      drawUntilPlayable: rules.drawUntilPlayable,
       unoGraceMs: 5000,
     });
     emitOfflineState('start');
@@ -719,6 +796,16 @@
     $('lobby-room-id').textContent = room.id;
     $('lobby-status-text').textContent = `${room.seats.length} / ${room.settings.maxPlayers} seats filled`;
     $('host-bot-controls').hidden = !isHost || room.seats.length >= room.settings.maxPlayers;
+
+    const qrBox = $('lobby-qr-box');
+    if (qrBox) {
+      qrBox.hidden = !state.qrOpen;
+      if (state.qrOpen && window.UnoQR) {
+        const joinUrl = `${window.location.origin}/?room=${room.id}`;
+        $('lobby-qr-svg').innerHTML = window.UnoQR.toSVG(joinUrl, 132);
+        $('lobby-qr-url').textContent = joinUrl;
+      }
+    }
 
     const seatsEl = $('lobby-seats');
     seatsEl.textContent = '';
@@ -1176,13 +1263,18 @@
     el.classList.add('show');
   }
 
-  function sortCards(cards) {
+  function sortCards(cards, mode = 'color', playableSet = null, jumpableSet = null) {
     const colorOrder = { red: 0, blue: 1, green: 2, yellow: 3, wild: 4 };
     const valOrder = {
       0: 0, 1: 1, 2: 2, 3: 3, 4: 4, 5: 5, 6: 6, 7: 7, 8: 8, 9: 9,
       skip: 10, reverse: 11, draw2: 12, wild: 13, wild4: 14,
     };
     return cards.slice().sort((a, b) => {
+      if (mode === 'playable') {
+        const ap = (playableSet && playableSet.has(a.id)) || (jumpableSet && jumpableSet.has(a.id)) ? 0 : 1;
+        const bp = (playableSet && playableSet.has(b.id)) || (jumpableSet && jumpableSet.has(b.id)) ? 0 : 1;
+        if (ap !== bp) return ap - bp;
+      }
       const cd = (colorOrder[a.color] ?? 9) - (colorOrder[b.color] ?? 9);
       if (cd !== 0) return cd;
       return (valOrder[a.value] ?? 99) - (valOrder[b.value] ?? 99);
@@ -1603,10 +1695,17 @@
     const handEl = $('player-hand');
     handEl.textContent = '';
     handEl.hidden = isSpectator;
-    let myHand = (!isSpectator && me && me.hand) || [];
-    if (state.sortHand) myHand = sortCards(myHand);
     const playableSet = new Set(game.playableCardIds || []);
     const jumpableSet = new Set(game.jumpableCardIds || []);
+    let myHand = (!isSpectator && me && me.hand) || [];
+    if (state.sortMode !== 'none') {
+      myHand = sortCards(myHand, state.sortMode, playableSet, jumpableSet);
+    }
+    const sortBtn = $('btn-sort-hand');
+    if (sortBtn) {
+      sortBtn.textContent =
+        state.sortMode === 'color' ? '🎨 Color' : state.sortMode === 'playable' ? '⚡ Playable' : '⇅ Sort';
+    }
     const nextKnown = new Set();
     const totalCards = myHand.length;
     handEl.classList.toggle('crowded', totalCards >= 9 && totalCards < 13);
@@ -1966,6 +2065,9 @@
       const leftMs = Math.max(0, me.unoDeadlineAt - now);
       cdEl.hidden = false;
       cdEl.textContent = `${(leftMs / 1000).toFixed(1)}s`;
+      if (leftMs > 0 && leftMs <= 4000) {
+        window.soundEngine.playTick(leftMs <= 2000);
+      }
     } else {
       cdEl.hidden = true;
     }
@@ -1977,10 +2079,14 @@
       room.turnDeadlineAt &&
       room.settings.turnTimeSec > 0
     ) {
+      const leftTurnMs = Math.max(0, room.turnDeadlineAt - now);
       const total = room.settings.turnTimeSec * 1000;
-      const pct = Math.max(0, Math.min(100, ((room.turnDeadlineAt - now) / total) * 100));
+      const pct = Math.max(0, Math.min(100, (leftTurnMs / total) * 100));
       track.hidden = false;
       fill.style.width = `${pct}%`;
+      if (leftTurnMs > 0 && leftTurnMs <= 5000 && !(me && me.unoVulnerable)) {
+        window.soundEngine.playTick(leftTurnMs <= 2500);
+      }
     } else {
       track.hidden = true;
     }
@@ -2017,7 +2123,15 @@
 
     $('btn-save-profile').addEventListener('click', saveProfile);
 
-    // Mute buttons
+    // Mute & volume controls
+    const volSlider = $('input-volume');
+    if (volSlider) {
+      volSlider.value = String(Math.round(window.soundEngine.getVolume() * 100));
+      volSlider.addEventListener('input', (e) => {
+        window.soundEngine.setVolume(Number(e.target.value) / 100);
+        updateMuteIcons();
+      });
+    }
     for (const id of ['btn-mute-home', 'btn-mute-lobby', 'btn-mute-game']) {
       $(id).addEventListener('click', () => {
         window.soundEngine.toggleMute();
@@ -2118,11 +2232,12 @@
       saveProfileSilent();
       const botCount = Number($('select-bot-count').value);
       const difficulty = $('select-bot-diff').value;
+      const settings = getBotCustomSettings();
       if (!state.connected) {
-        startOfflineBotGame(botCount, difficulty);
+        startOfflineBotGame(botCount, difficulty, settings);
         return;
       }
-      send('create_bot_game', { botCount, difficulty });
+      send('create_bot_game', { botCount, difficulty, settings });
     });
 
     // Mode 3: Friends (Create & Join)
@@ -2160,6 +2275,10 @@
     $('btn-copy-code').addEventListener('click', () => copyRoomCode(false));
     $('btn-game-copy-code').addEventListener('click', () => copyRoomCode(false));
     $('btn-copy-link').addEventListener('click', () => copyRoomCode(true));
+    $('btn-toggle-qr').addEventListener('click', () => {
+      state.qrOpen = !state.qrOpen;
+      renderLobby();
+    });
 
     $('btn-add-smart-bot').addEventListener('click', () => send('add_bot', { difficulty: 'smart' }));
     $('btn-start-game').addEventListener('click', () => send('start_game'));
@@ -2197,7 +2316,8 @@
 
     // Game Table Actions
     $('btn-sort-hand').addEventListener('click', () => {
-      state.sortHand = !state.sortHand;
+      const order = ['none', 'color', 'playable'];
+      state.sortMode = order[(order.indexOf(state.sortMode) + 1) % order.length];
       if (state.room && state.room.game) {
         renderGame(state.room.status);
       }

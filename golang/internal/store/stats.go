@@ -2,6 +2,7 @@ package store
 
 import (
 	"database/sql"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"sync"
@@ -12,29 +13,31 @@ import (
 
 // PlayerStats represents persisted statistics for a player session token.
 type PlayerStats struct {
-	Token         string `json:"token"`
-	Name          string `json:"name"`
-	Avatar        string `json:"avatar"`
-	Wins          int    `json:"wins"`
-	GamesPlayed   int    `json:"games_played"`
-	UnoCatches    int    `json:"uno_catches"`
-	TotalPoints   int    `json:"total_points"`
-	CurrentStreak int    `json:"current_streak"`
-	BestStreak    int    `json:"best_streak"`
-	BiggestStack  int    `json:"biggest_stack"`
+	Token         string   `json:"token"`
+	Name          string   `json:"name"`
+	Avatar        string   `json:"avatar"`
+	Wins          int      `json:"wins"`
+	GamesPlayed   int      `json:"games_played"`
+	UnoCatches    int      `json:"uno_catches"`
+	TotalPoints   int      `json:"total_points"`
+	CurrentStreak int      `json:"current_streak"`
+	BestStreak    int      `json:"best_streak"`
+	BiggestStack  int      `json:"biggest_stack"`
+	Badges        []string `json:"badges"`
 }
 
 // LeaderboardEntry represents one row in the public top players leaderboard.
 type LeaderboardEntry struct {
-	Name          string `json:"name"`
-	Avatar        string `json:"avatar"`
-	Wins          int    `json:"wins"`
-	GamesPlayed   int    `json:"games_played"`
-	UnoCatches    int    `json:"uno_catches"`
-	TotalPoints   int    `json:"total_points"`
-	CurrentStreak int    `json:"current_streak"`
-	BestStreak    int    `json:"best_streak"`
-	BiggestStack  int    `json:"biggest_stack"`
+	Name          string   `json:"name"`
+	Avatar        string   `json:"avatar"`
+	Wins          int      `json:"wins"`
+	GamesPlayed   int      `json:"games_played"`
+	UnoCatches    int      `json:"uno_catches"`
+	TotalPoints   int      `json:"total_points"`
+	CurrentStreak int      `json:"current_streak"`
+	BestStreak    int      `json:"best_streak"`
+	BiggestStack  int      `json:"biggest_stack"`
+	Badges        []string `json:"badges"`
 }
 
 // RoundParticipant carries minimal seat info needed to record round outcomes.
@@ -48,10 +51,11 @@ type RoundParticipant struct {
 
 // RoundOutcome carries per-player score info from a completed round.
 type RoundOutcome struct {
-	ID         string
-	HandPoints int
-	IsWinner   bool
-	MaxStack   int
+	ID          string
+	HandPoints  int
+	IsWinner    bool
+	MaxStack    int
+	MaxHandSize int
 }
 
 // StatsStore persists player stats and leaderboard rankings in SQLite.
@@ -96,6 +100,7 @@ func NewStatsStore(dbPath string) (*StatsStore, error) {
 		current_streak INTEGER NOT NULL DEFAULT 0,
 		best_streak INTEGER NOT NULL DEFAULT 0,
 		biggest_stack INTEGER NOT NULL DEFAULT 0,
+		badges TEXT NOT NULL DEFAULT '[]',
 		updated_at INTEGER NOT NULL
 	);`
 	if _, err := db.Exec(schema); err != nil {
@@ -103,17 +108,16 @@ func NewStatsStore(dbPath string) (*StatsStore, error) {
 		return nil, err
 	}
 
-	if err := ensureColumn(db, "player_stats", "current_streak", "INTEGER NOT NULL DEFAULT 0"); err != nil {
-		_ = db.Close()
-		return nil, err
-	}
-	if err := ensureColumn(db, "player_stats", "best_streak", "INTEGER NOT NULL DEFAULT 0"); err != nil {
-		_ = db.Close()
-		return nil, err
-	}
-	if err := ensureColumn(db, "player_stats", "biggest_stack", "INTEGER NOT NULL DEFAULT 0"); err != nil {
-		_ = db.Close()
-		return nil, err
+	for col, def := range map[string]string{
+		"current_streak": "INTEGER NOT NULL DEFAULT 0",
+		"best_streak":    "INTEGER NOT NULL DEFAULT 0",
+		"biggest_stack":  "INTEGER NOT NULL DEFAULT 0",
+		"badges":         "TEXT NOT NULL DEFAULT '[]'",
+	} {
+		if err := ensureColumn(db, "player_stats", col, def); err != nil {
+			_ = db.Close()
+			return nil, err
+		}
 	}
 
 	return &StatsStore{db: db}, nil
@@ -140,6 +144,65 @@ func ensureColumn(db *sql.DB, table, column, def string) error {
 	return err
 }
 
+func parseBadges(raw string) []string {
+	if raw == "" {
+		return []string{}
+	}
+	var list []string
+	if err := json.Unmarshal([]byte(raw), &list); err != nil || list == nil {
+		return []string{}
+	}
+	return list
+}
+
+func evaluateBadges(existing []string, wins, bestStreak, biggestStack, unoCatches int, comebackWin, bluffCaught bool) []string {
+	seen := make(map[string]struct{}, len(existing)+6)
+	out := make([]string, 0, len(existing)+6)
+	add := func(id string) {
+		if _, ok := seen[id]; !ok {
+			seen[id] = struct{}{}
+			out = append(out, id)
+		}
+	}
+	for _, b := range existing {
+		add(b)
+	}
+	if wins >= 1 {
+		add("first_win")
+	}
+	if bestStreak >= 3 {
+		add("hot_streak")
+	}
+	if biggestStack >= 6 {
+		add("stack_survivor")
+	}
+	if unoCatches >= 3 {
+		add("quick_catch")
+	}
+	if comebackWin {
+		add("comeback_kid")
+	}
+	if bluffCaught {
+		add("bluff_buster")
+	}
+	return out
+}
+
+func (s *StatsStore) syncBadgesLocked(token string, comebackWin, bluffCaught bool) {
+	var wins, bestStreak, biggestStack, unoCatches int
+	var badgesRaw string
+	err := s.db.QueryRow(`
+		SELECT wins, best_streak, biggest_stack, uno_catches, badges
+		FROM player_stats WHERE token = ?;
+	`, token).Scan(&wins, &bestStreak, &biggestStack, &unoCatches, &badgesRaw)
+	if err != nil {
+		return
+	}
+	next := evaluateBadges(parseBadges(badgesRaw), wins, bestStreak, biggestStack, unoCatches, comebackWin, bluffCaught)
+	encoded, _ := json.Marshal(next)
+	_, _ = s.db.Exec(`UPDATE player_stats SET badges = ?, updated_at = ? WHERE token = ?;`, string(encoded), time.Now().UnixMilli(), token)
+}
+
 // UpsertProfile creates or updates a player's display name and avatar.
 func (s *StatsStore) UpsertProfile(token, name, avatar string) {
 	if s == nil || token == "" {
@@ -157,7 +220,7 @@ func (s *StatsStore) UpsertProfile(token, name, avatar string) {
 	`, token, name, avatar, time.Now().UnixMilli())
 }
 
-// RecordRoundResult records win/game counts, points, streaks, and peak stack for non-bot participants.
+// RecordRoundResult records win/game counts, points, streaks, peak stack, and achievement badges.
 func (s *StatsStore) RecordRoundResult(outcomes []RoundOutcome, seats []RoundParticipant) {
 	if s == nil {
 		return
@@ -199,10 +262,11 @@ func (s *StatsStore) RecordRoundResult(outcomes []RoundOutcome, seats []RoundPar
 				biggest_stack = MAX(biggest_stack, excluded.biggest_stack),
 				updated_at = excluded.updated_at;
 		`, seat.Token, seat.Name, seat.Avatar, won, pts, won, won, row.MaxStack, now)
+		s.syncBadgesLocked(seat.Token, row.IsWinner && row.MaxHandSize >= 10, false)
 	}
 }
 
-// RecordUnoCatch increments the uno_catches counter for the catching player.
+// RecordUnoCatch increments the uno_catches counter and evaluates badges.
 func (s *StatsStore) RecordUnoCatch(token string) {
 	if s == nil || token == "" {
 		return
@@ -214,6 +278,17 @@ func (s *StatsStore) RecordUnoCatch(token string) {
 		SET uno_catches = uno_catches + 1, updated_at = ?
 		WHERE token = ?;
 	`, time.Now().UnixMilli(), token)
+	s.syncBadgesLocked(token, false, false)
+}
+
+// RecordBluffCatch awards the bluff_buster badge for catching a Wild +4 bluff.
+func (s *StatsStore) RecordBluffCatch(token string) {
+	if s == nil || token == "" {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.syncBadgesLocked(token, false, true)
 }
 
 // GetPlayerStats returns stats for one token, or nil if not recorded yet.
@@ -225,14 +300,16 @@ func (s *StatsStore) GetPlayerStats(token string) *PlayerStats {
 	defer s.mu.Unlock()
 
 	var st PlayerStats
+	var badgesRaw string
 	err := s.db.QueryRow(`
-		SELECT token, name, avatar, wins, games_played, uno_catches, total_points, current_streak, best_streak, biggest_stack
+		SELECT token, name, avatar, wins, games_played, uno_catches, total_points, current_streak, best_streak, biggest_stack, badges
 		FROM player_stats
 		WHERE token = ?;
-	`, token).Scan(&st.Token, &st.Name, &st.Avatar, &st.Wins, &st.GamesPlayed, &st.UnoCatches, &st.TotalPoints, &st.CurrentStreak, &st.BestStreak, &st.BiggestStack)
+	`, token).Scan(&st.Token, &st.Name, &st.Avatar, &st.Wins, &st.GamesPlayed, &st.UnoCatches, &st.TotalPoints, &st.CurrentStreak, &st.BestStreak, &st.BiggestStack, &badgesRaw)
 	if err != nil {
 		return nil
 	}
+	st.Badges = parseBadges(badgesRaw)
 	return &st
 }
 
@@ -250,7 +327,7 @@ func (s *StatsStore) GetLeaderboard(limit int) []LeaderboardEntry {
 	defer s.mu.Unlock()
 
 	rows, err := s.db.Query(`
-		SELECT name, avatar, wins, games_played, uno_catches, total_points, current_streak, best_streak, biggest_stack
+		SELECT name, avatar, wins, games_played, uno_catches, total_points, current_streak, best_streak, biggest_stack, badges
 		FROM player_stats
 		WHERE games_played > 0
 		ORDER BY wins DESC, total_points DESC, games_played ASC
@@ -263,7 +340,9 @@ func (s *StatsStore) GetLeaderboard(limit int) []LeaderboardEntry {
 
 	for rows.Next() {
 		var e LeaderboardEntry
-		if err := rows.Scan(&e.Name, &e.Avatar, &e.Wins, &e.GamesPlayed, &e.UnoCatches, &e.TotalPoints, &e.CurrentStreak, &e.BestStreak, &e.BiggestStack); err == nil {
+		var badgesRaw string
+		if err := rows.Scan(&e.Name, &e.Avatar, &e.Wins, &e.GamesPlayed, &e.UnoCatches, &e.TotalPoints, &e.CurrentStreak, &e.BestStreak, &e.BiggestStack, &badgesRaw); err == nil {
+			e.Badges = parseBadges(badgesRaw)
 			entries = append(entries, e)
 		}
 	}

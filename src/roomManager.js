@@ -6,7 +6,12 @@ const uno = require('./unoEngine');
 const ROOM_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const BOT_NAMES = ['NovaBot', 'PixelBot', 'EchoBot', 'BlazeBot', 'VortexBot', 'ZenBot'];
 const BOT_AVATARS = ['🤖', '🦾', '👾', '🛸'];
+const BOT_DIFFICULTIES = new Set(['smart', 'casual', 'bluffer', 'hoarder']);
 const MAX_ROOMS = 250;
+
+function normalizeBotDifficulty(raw) {
+  return BOT_DIFFICULTIES.has(raw) ? raw : 'smart';
+}
 const IDLE_ROOM_TTL_MS = 30 * 60 * 1000;
 const DEFAULT_SESSION_TTL_MS = 60 * 60 * 1000;
 
@@ -257,6 +262,7 @@ class RoomManager {
       seat.isBot = true;
       seat.difficulty = 'smart';
       seat.name = `${seat.name} (Bot)`;
+      seat.formerToken = token;
       seat.token = `bot_${crypto.randomUUID()}`;
       const gPlayer = room.game.players.find((p) => p.id === seat.id);
       if (gPlayer) {
@@ -271,10 +277,43 @@ class RoomManager {
       this._removeSeatFromRoom(room, seat.id);
     }
 
-    const session = this.sessions.get(token);
-    if (session && session.roomId === roomId) {
-      session.roomId = null;
+    if (!room.game || room.status !== 'playing') {
+      const session = this.sessions.get(token);
+      if (session && session.roomId === roomId) {
+        session.roomId = null;
+      }
     }
+  }
+
+  _reclaimFormerBotSeat(room, session) {
+    if (!room || !session) return null;
+    const botSeat = room.seats.find((s) => s.isBot && s.formerToken === session.token);
+    if (!botSeat) return null;
+    botSeat.isBot = false;
+    botSeat.token = session.token;
+    botSeat.formerToken = null;
+    botSeat.name = session.name;
+    botSeat.avatar = session.avatar;
+    botSeat.connected = true;
+    if (botSeat.disconnectTimer) {
+      clearTimeout(botSeat.disconnectTimer);
+      botSeat.disconnectTimer = null;
+    }
+    if (room.game) {
+      const gp = room.game.players.find((p) => p.id === botSeat.id);
+      if (gp) {
+        gp.isBot = false;
+        gp.name = session.name;
+        gp.avatar = session.avatar;
+      }
+      const cur = uno.getCurrentPlayer(room.game);
+      if (cur && cur.id === botSeat.id) {
+        this._scheduleNextAutomation(room);
+      }
+    }
+    session.roomId = room.id;
+    this._addSystemChat(room, `🔄 ${botSeat.name} reconnected and reclaimed their seat!`);
+    return botSeat;
   }
 
   _handleMessage(ws, msg) {
@@ -285,7 +324,10 @@ class RoomManager {
       const session = this._getOrCreateSession(ws, msg.token, msg.name, msg.avatar);
       const room = session.roomId ? this.rooms.get(session.roomId) : null;
       if (room) {
-        const seat = room.seats.find((s) => s.token === session.token);
+        let seat = room.seats.find((s) => s.token === session.token);
+        if (!seat) {
+          seat = this._reclaimFormerBotSeat(room, session);
+        }
         const spec = room.spectators.find((sp) => sp.token === session.token);
         if (seat) {
           seat.connected = true;
@@ -337,6 +379,12 @@ class RoomManager {
     const session = this._getSession(ws);
     if (!session) {
       ws.sendJSON({ type: 'error', message: 'Please initialize session first.' });
+      return;
+    }
+
+    if (type === 'ping') {
+      session.lastSeenAt = Date.now();
+      this._send(session, { type: 'pong', ts: msg.ts || Date.now() });
       return;
     }
 
@@ -432,7 +480,7 @@ class RoomManager {
         this._leaveCurrentRoom(session);
         this._removeFromQueue(session.token);
         const botCount = Math.min(3, Math.max(1, Number(msg.botCount) || 3));
-        const difficulty = msg.difficulty === 'casual' ? 'casual' : 'smart';
+        const difficulty = normalizeBotDifficulty(msg.difficulty);
         const room = this._createRoom(
           session,
           {
@@ -458,7 +506,8 @@ class RoomManager {
         }
         room.lastActivityAt = Date.now();
 
-        const existingSeat = room.seats.find((s) => s.token === session.token);
+        const existingSeat =
+          room.seats.find((s) => s.token === session.token) || this._reclaimFormerBotSeat(room, session);
         if (existingSeat) {
           existingSeat.connected = true;
           existingSeat.name = session.name;
@@ -621,7 +670,7 @@ class RoomManager {
           this._send(session, { type: 'error', message: 'Room is already full.' });
           return;
         }
-        const difficulty = msg.difficulty === 'casual' ? 'casual' : 'smart';
+        const difficulty = normalizeBotDifficulty(msg.difficulty);
         const bot = this._addBotToRoom(room, difficulty);
         this._addSystemChat(room, `${bot.name} joined the table.`);
         this._broadcastRoomState(room);
@@ -756,6 +805,9 @@ class RoomManager {
         if (!res.ok) {
           this._send(session, { type: 'error', message: res.error });
           return;
+        }
+        if (res.wonChallenge && this.statsStore) {
+          this.statsStore.recordBluffCatch(session.token);
         }
         this._addSystemChat(room, res.text);
         this._afterGameMutation(room, res.wonChallenge ? 'uno' : 'uno_penalty');

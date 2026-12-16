@@ -72,6 +72,7 @@ type RawSettings struct {
 type Seat struct {
 	ID              string `json:"id"`
 	Token           string `json:"-"`
+	FormerToken     string `json:"-"`
 	Name            string `json:"name"`
 	Avatar          string `json:"avatar"`
 	IsBot           bool   `json:"isBot"`
@@ -190,6 +191,7 @@ type RoomPayload struct {
 
 type incomingMessage struct {
 	Type           string          `json:"type"`
+	TS             any             `json:"ts"`
 	Token          string          `json:"token"`
 	Name           string          `json:"name"`
 	Avatar         string          `json:"avatar"`
@@ -320,6 +322,19 @@ func (m *Manager) WithRoom(roomID string, fn func(room *Room)) bool {
 	}
 	fn(room)
 	return true
+}
+
+// EvictDisconnectedSeatForTest triggers immediate disconnect eviction in tests.
+func (m *Manager) EvictDisconnectedSeatForTest(roomID, token string) {
+	m.mu.Lock()
+	var gen uint64
+	if r, ok := m.rooms[roomID]; ok {
+		if seat := findSeatByToken(r, token); seat != nil {
+			gen = seat.disconnectGen
+		}
+	}
+	m.mu.Unlock()
+	m.evictDisconnectedSeat(roomID, token, gen)
 }
 
 // ReapIdleRooms removes abandoned rooms, expired disconnected sessions, and old IP rate windows.
@@ -613,6 +628,7 @@ func (m *Manager) evictDisconnectedSeat(roomID, token string, expectedGen uint64
 		seat.IsBot = true
 		seat.Difficulty = "smart"
 		seat.Name = seat.Name + " (Bot)"
+		seat.FormerToken = token
 		seat.Token = "bot_" + uuid.NewString()
 		for _, gp := range room.Game.Players {
 			if gp.ID == seat.ID {
@@ -625,13 +641,55 @@ func (m *Manager) evictDisconnectedSeat(roomID, token string, expectedGen uint64
 		m.addSystemChatLocked(room, seat.Name+" took over for disconnected player.")
 		m.broadcastRoomStateLocked(room, nil, false)
 		m.scheduleNextAutomationLocked(room)
-	} else {
-		m.removeSeatFromRoomLocked(room, seat.ID)
+		return
 	}
-
+	m.removeSeatFromRoomLocked(room, seat.ID)
 	if session, ok := m.sessions[token]; ok && session.RoomID == roomID {
 		session.RoomID = ""
 	}
+}
+
+func (m *Manager) reclaimFormerBotSeatLocked(room *Room, session *Session) *Seat {
+	if room == nil || session == nil || session.Token == "" {
+		return nil
+	}
+	var botSeat *Seat
+	for _, s := range room.Seats {
+		if s.IsBot && s.FormerToken == session.Token {
+			botSeat = s
+			break
+		}
+	}
+	if botSeat == nil {
+		return nil
+	}
+	botSeat.IsBot = false
+	botSeat.Token = session.Token
+	botSeat.FormerToken = ""
+	botSeat.Name = session.Name
+	botSeat.Avatar = session.Avatar
+	botSeat.Connected = true
+	if botSeat.disconnectTimer != nil {
+		botSeat.disconnectTimer.Stop()
+		botSeat.disconnectTimer = nil
+		botSeat.disconnectGen++
+	}
+	if room.Game != nil {
+		for _, gp := range room.Game.Players {
+			if gp.ID == botSeat.ID {
+				gp.IsBot = false
+				gp.Name = session.Name
+				gp.Avatar = session.Avatar
+				break
+			}
+		}
+		if cur := uno.GetCurrentPlayer(room.Game); cur != nil && cur.ID == botSeat.ID {
+			m.scheduleNextAutomationLocked(room)
+		}
+	}
+	session.RoomID = room.ID
+	m.addSystemChatLocked(room, "🔄 "+botSeat.Name+" reconnected and reclaimed their seat!")
+	return botSeat
 }
 
 func (m *Manager) handleMessage(client *ws.Client, msg *incomingMessage) {
@@ -652,7 +710,11 @@ func (m *Manager) handleMessage(client *ws.Client, msg *incomingMessage) {
 			room = m.rooms[session.RoomID]
 		}
 		if room != nil {
-			if seat := findSeatByToken(room, session.Token); seat != nil {
+			seat := findSeatByToken(room, session.Token)
+			if seat == nil {
+				seat = m.reclaimFormerBotSeatLocked(room, session)
+			}
+			if seat != nil {
 				seat.Connected = true
 				seat.Name = session.Name
 				seat.Avatar = session.Avatar
@@ -707,6 +769,16 @@ func (m *Manager) handleMessage(client *ws.Client, msg *incomingMessage) {
 	session := m.getSessionLocked(client)
 	if session == nil {
 		_ = client.SendJSON(map[string]any{"type": "error", "message": "Please initialize session first."})
+		return
+	}
+
+	if msg.Type == "ping" {
+		session.LastSeenAt = time.Now().UnixMilli()
+		ts := msg.TS
+		if ts == nil {
+			ts = time.Now().UnixMilli()
+		}
+		m.sendLocked(session, map[string]any{"type": "pong", "ts": ts})
 		return
 	}
 
@@ -816,10 +888,7 @@ func (m *Manager) handleMessage(client *ws.Client, msg *incomingMessage) {
 			botCount = 3
 		}
 		botCount = clampInt(botCount, 1, 3)
-		diff := "smart"
-		if msg.Difficulty == "casual" {
-			diff = "casual"
-		}
+		diff := normalizeBotDifficulty(msg.Difficulty)
 
 		raw := RawSettings{}
 		if msg.Settings != nil {
@@ -846,7 +915,11 @@ func (m *Manager) handleMessage(client *ws.Client, msg *incomingMessage) {
 		}
 		room.LastActivityAt = time.Now().UnixMilli()
 
-		if existingSeat := findSeatByToken(room, session.Token); existingSeat != nil {
+		existingSeat := findSeatByToken(room, session.Token)
+		if existingSeat == nil {
+			existingSeat = m.reclaimFormerBotSeatLocked(room, session)
+		}
+		if existingSeat != nil {
 			existingSeat.Connected = true
 			existingSeat.Name = session.Name
 			existingSeat.Avatar = session.Avatar
@@ -1034,10 +1107,7 @@ func (m *Manager) handleMessage(client *ws.Client, msg *incomingMessage) {
 			m.sendLocked(session, map[string]any{"type": "error", "message": "Room is already full."})
 			return
 		}
-		diff := "smart"
-		if msg.Difficulty == "casual" {
-			diff = "casual"
-		}
+		diff := normalizeBotDifficulty(msg.Difficulty)
 		bot := m.addBotToRoomLocked(room, diff)
 		m.addSystemChatLocked(room, bot.Name+" joined the table.")
 		m.broadcastRoomStateLocked(room, nil, false)
@@ -1226,6 +1296,9 @@ func (m *Manager) handleMessage(client *ws.Client, msg *incomingMessage) {
 		if !res.OK {
 			m.sendLocked(session, map[string]any{"type": "error", "message": res.Error})
 			return
+		}
+		if res.WonChallenge && m.statsStore != nil {
+			m.statsStore.RecordBluffCatch(session.Token)
 		}
 		m.addSystemChatLocked(room, res.Text)
 		cue := "uno_penalty"
@@ -1678,7 +1751,7 @@ func (m *Manager) handleEngineEventsLocked(room *Room, events []uno.Event) {
 			if m.statsStore != nil && len(room.Game.RoundScores) > 0 {
 				outcomes := make([]store.RoundOutcome, len(room.Game.RoundScores))
 				for i, r := range room.Game.RoundScores {
-					outcomes[i] = store.RoundOutcome{ID: r.ID, HandPoints: r.HandPoints, IsWinner: r.IsWinner, MaxStack: r.MaxStack}
+					outcomes[i] = store.RoundOutcome{ID: r.ID, HandPoints: r.HandPoints, IsWinner: r.IsWinner, MaxStack: r.MaxStack, MaxHandSize: r.MaxHandSize}
 				}
 				parts := make([]store.RoundParticipant, len(room.Seats))
 				for i, s := range room.Seats {
@@ -2239,4 +2312,13 @@ func orDefault(v, fallback string) string {
 		return fallback
 	}
 	return v
+}
+
+func normalizeBotDifficulty(raw string) string {
+	switch raw {
+	case "smart", "casual", "bluffer", "hoarder":
+		return raw
+	default:
+		return "smart"
+	}
 }

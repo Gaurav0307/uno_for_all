@@ -759,8 +759,11 @@ func TestPerIPRateLimitAndStaleSessionEviction(t *testing.T) {
 	defer c2.close()
 
 	_ = c1.send("list_public_rooms", nil)
+	_, _ = c1.waitFor(func(m map[string]any) bool { return m["type"] == "public_rooms" }, 2*time.Second)
 	_ = c1.send("list_public_rooms", nil)
+	_, _ = c1.waitFor(func(m map[string]any) bool { return m["type"] == "public_rooms" }, 2*time.Second)
 	_ = c2.send("list_public_rooms", nil)
+	_, _ = c2.waitFor(func(m map[string]any) bool { return m["type"] == "public_rooms" }, 2*time.Second)
 	_ = c2.send("list_public_rooms", nil)
 
 	errMsg, err := c2.waitFor(func(m map[string]any) bool { return m["type"] == "error" }, 3*time.Second)
@@ -970,4 +973,165 @@ func TestDiagnosticsBotTakeoverVoteRematchAndStreaksSync(t *testing.T) {
 	if err != nil || restored["token"] != p1Token {
 		t.Fatalf("failed to restore token: %v", err)
 	}
+}
+
+
+func TestPingPongQRBadgesAndPriorityReclaim(t *testing.T) {
+	srv, addr := startTestServer(t, Options{})
+
+	qrResp, err := http.Get("http://" + addr + "/qr.js")
+	if err != nil || qrResp.StatusCode != 200 {
+		t.Fatalf("qr.js fetch failed: %v", err)
+	}
+	_ = qrResp.Body.Close()
+
+	alice, aw, err := dialTestWS(addr, "Alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer alice.close()
+	bob, bw, err := dialTestWS(addr, "Bob")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer bob.close()
+
+	aliceToken := aw["token"].(string)
+	bobToken := bw["token"].(string)
+
+	_ = alice.send("ping", map[string]any{"ts": 98765})
+	pong, err := alice.waitFor(func(m map[string]any) bool { return m["type"] == "pong" }, 2*time.Second)
+	if err != nil || int(pong["ts"].(float64)) != 98765 {
+		t.Fatalf("expected pong echo 98765, got %v err=%v", pong, err)
+	}
+
+	chal := true
+	_ = alice.send("create_room", map[string]any{"settings": map[string]any{"maxPlayers": 2, "turnTimeSec": 0, "challengeWild4": chal}})
+	created, _ := alice.waitFor(func(m map[string]any) bool { return m["type"] == "room_state" }, 3*time.Second)
+	roomID := mapField(created, "room")["id"].(string)
+	_ = bob.send("join_room", map[string]any{"roomId": roomID})
+	_, _ = bob.waitFor(func(m map[string]any) bool {
+		return m["type"] == "room_state" && len(mapField(m, "room")["seats"].([]any)) == 2
+	}, 3*time.Second)
+	_ = alice.send("start_game", nil)
+	_, _ = alice.waitFor(func(m map[string]any) bool {
+		return m["type"] == "room_state" && mapField(m, "room")["status"] == "playing"
+	}, 3*time.Second)
+
+	srv.RoomManager.WithRoom(roomID, func(r *rooms.Room) {
+		r.Game.DiscardPile = []uno.Card{{ID: "t0", Color: "red", Value: "3"}}
+		r.Game.ActiveColor = "red"
+		r.Game.CurrentIndex = 0
+		r.Game.Players[0].Hand = []uno.Card{
+			{ID: "w4", Color: "wild", Value: "wild4"},
+			{ID: "r9", Color: "red", Value: "9"},
+			{ID: "r8", Color: "red", Value: "8"},
+		}
+		r.Game.Players[1].Hand = []uno.Card{
+			{ID: "b1", Color: "blue", Value: "1"},
+			{ID: "b2", Color: "blue", Value: "2"},
+		}
+	})
+	_ = alice.send("play_card", map[string]any{"cardId": "w4", "chosenColor": "blue"})
+	_, _ = bob.waitFor(func(m map[string]any) bool {
+		g := mapField(m, "room", "game")
+		return g != nil && g["pendingWild4Challenge"] != nil
+	}, 3*time.Second)
+	_ = bob.send("challenge_wild4", nil)
+	_, _ = bob.waitFor(func(m map[string]any) bool {
+		la := mapField(m, "room", "game", "lastAction")
+		return la != nil && la["type"] == "challenge_won"
+	}, 3*time.Second)
+
+	bobStats := srv.StatsStore.GetPlayerStats(bobToken)
+	if bobStats == nil || !containsStr(bobStats.Badges, "bluff_buster") {
+		t.Fatalf("expected bluff_buster badge for Bob, got %+v", bobStats)
+	}
+
+	// Disconnect Bob, evict to bot, then reconnect with bobToken and verify automatic reclaim!
+	bob.close()
+	time.Sleep(40 * time.Millisecond)
+	srv.RoomManager.EvictDisconnectedSeatForTest(roomID, bobToken)
+
+	reConn, _, err := dialTestWSWithHello(addr, map[string]any{"token": bobToken, "name": "Bob"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reConn.close()
+	reState, err := reConn.waitFor(func(m map[string]any) bool { return m["type"] == "room_state" }, 3*time.Second)
+	if err != nil {
+		t.Fatalf("expected reclaimed room_state: %v", err)
+	}
+	if mapField(reState, "room")["isSpectator"] != false {
+		t.Fatalf("expected reclaimed player not spectator, got %v", mapField(reState, "room")["isSpectator"])
+	}
+
+	// Alice wins with MaxHandSize >= 10 -> comeback_kid & first_win
+	srv.RoomManager.WithRoom(roomID, func(r *rooms.Room) {
+		r.Game.CurrentIndex = 0
+		r.Game.Players[0].MaxHandSize = 11
+		r.Game.Players[0].Hand = []uno.Card{{ID: "win_last", Color: "blue", Value: "7"}}
+		r.Game.Players[0].SaidUno = true
+		r.Game.Players[0].UnoVulnerable = false
+		r.Game.ActiveColor = "blue"
+	})
+	_ = alice.send("play_card", map[string]any{"cardId": "win_last"})
+	_, _ = alice.waitFor(func(m map[string]any) bool {
+		return m["type"] == "room_state" && mapField(m, "room")["status"] == "finished"
+	}, 3*time.Second)
+
+	aliceStats := srv.StatsStore.GetPlayerStats(aliceToken)
+	if aliceStats == nil || !containsStr(aliceStats.Badges, "first_win") || !containsStr(aliceStats.Badges, "comeback_kid") {
+		t.Fatalf("expected first_win + comeback_kid badges for Alice, got %+v", aliceStats)
+	}
+}
+
+func dialTestWSWithHello(addr string, helloFields map[string]any) (*testWSClient, map[string]any, error) {
+	conn, err := net.DialTimeout("tcp", addr, 3*time.Second)
+	if err != nil {
+		return nil, nil, err
+	}
+	var rawKey [16]byte
+	_, _ = rand.Read(rawKey[:])
+	key := base64.StdEncoding.EncodeToString(rawKey[:])
+	req := strings.Join([]string{
+		"GET /ws HTTP/1.1",
+		"Host: " + addr,
+		"Upgrade: websocket",
+		"Connection: Upgrade",
+		"Sec-WebSocket-Key: " + key,
+		"Sec-WebSocket-Version: 13",
+		"\r\n",
+	}, "\r\n")
+	if _, err := conn.Write([]byte(req)); err != nil {
+		_ = conn.Close()
+		return nil, nil, err
+	}
+	br := bufio.NewReader(conn)
+	resp, err := http.ReadResponse(br, &http.Request{Method: "GET"})
+	if err != nil || resp.StatusCode != http.StatusSwitchingProtocols {
+		_ = conn.Close()
+		return nil, nil, fmt.Errorf("handshake failed: %v", err)
+	}
+	c := &testWSClient{conn: conn, reader: br, name: "Reconn", notify: make(chan struct{}, 128)}
+	go c.readLoop()
+	if err := c.send("hello", helloFields); err != nil {
+		c.close()
+		return nil, nil, err
+	}
+	welcome, err := c.waitFor(func(m map[string]any) bool { return m["type"] == "welcome" }, 3*time.Second)
+	if err != nil {
+		c.close()
+		return nil, nil, err
+	}
+	return c, welcome, nil
+}
+
+func containsStr(list []string, target string) bool {
+	for _, s := range list {
+		if s == target {
+			return true
+		}
+	}
+	return false
 }

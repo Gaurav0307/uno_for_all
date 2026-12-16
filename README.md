@@ -11,7 +11,7 @@ Play live with random players, smart AI bots, or friends via Room ID — complet
 ![Node.js](https://img.shields.io/badge/Node.js-22%2B-339933?logo=node.js&logoColor=white)
 ![Go](https://img.shields.io/badge/Go-1.26%2B%20Single%20Binary-00ADD8?logo=go&logoColor=white)
 ![PWA](https://img.shields.io/badge/PWA-Installable%20%26%20Offline%20Solo-5A0FC8)
-![Tests](https://img.shields.io/badge/Tests-24%20Node%20%2B%2024%20Go%20Passing-brightgreen)
+![Tests](https://img.shields.io/badge/Tests-27%20Node%20%2B%2026%20Go-brightgreen)
 ![License](https://img.shields.io/badge/License-MIT-yellow)
 
 </div>
@@ -90,7 +90,7 @@ Run Node.js tests:
 npm test
 ```
 
-Both servers listen on `http://localhost:3000` by default and run the same **24** unit and WebSocket integration test scenarios covering the UNO rules engine, Draw Until Playable, UNO! timeout penalties, Wild +4 challenges, 7-0, Jump-In, matchmaking, friend rooms, spectator mode (including mid-game bot seat takeover), random vote rematch, SQLite streaks & sync code restore, abrupt socket close handling, per-IP connection/rate limits, stale session eviction, and delta chat broadcasts.
+Both servers listen on `http://localhost:3000` by default and run matching test suites (**27** Node.js tests + **26** Go tests) covering the UNO rules engine, Draw Until Playable, bot archetypes, UNO! timeout penalties, Wild +4 challenges, 7-0, Jump-In, matchmaking, friend rooms, spectator mode (with mid-game bot takeover & priority reconnect reclaim), random vote rematch, SQLite streaks/badges/sync restore, QR generation, abrupt socket close handling, ping/pong RTT, per-IP connection/rate limits, stale session eviction, and delta chat broadcasts.
 
 ---
 

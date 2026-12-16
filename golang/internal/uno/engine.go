@@ -67,6 +67,7 @@ type Player struct {
 	UnoVulnerable bool
 	UnoDeadlineAt *int64
 	MaxStack      int
+	MaxHandSize   int
 }
 
 // Wild4Challenge captures a pending Wild +4 bluff challenge.
@@ -108,14 +109,15 @@ type HistoryEntry struct {
 
 // RoundScore holds end-of-round score breakdown for one player.
 type RoundScore struct {
-	ID         string `json:"id"`
-	Name       string `json:"name"`
-	Avatar     string `json:"avatar"`
-	IsBot      bool   `json:"isBot"`
-	CardsLeft  int    `json:"cardsLeft"`
-	HandPoints int    `json:"handPoints"`
-	IsWinner   bool   `json:"isWinner"`
-	MaxStack   int    `json:"maxStack"`
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Avatar      string `json:"avatar"`
+	IsBot       bool   `json:"isBot"`
+	CardsLeft   int    `json:"cardsLeft"`
+	HandPoints  int    `json:"handPoints"`
+	IsWinner    bool   `json:"isWinner"`
+	MaxStack    int    `json:"maxStack"`
+	MaxHandSize int    `json:"maxHandSize"`
 }
 
 // Game represents the full authoritative UNO round state.
@@ -409,12 +411,13 @@ func CreateGame(playerInfos []PlayerInfo, opts CreateOptions, nowMs int64) *Game
 			avatar = "🎴"
 		}
 		players[i] = &Player{
-			ID:         p.ID,
-			Name:       p.Name,
-			IsBot:      p.IsBot,
-			Difficulty: diff,
-			Avatar:     avatar,
-			Hand:       make([]Card, 0, rules.StartingHandSize),
+			ID:          p.ID,
+			Name:        p.Name,
+			IsBot:       p.IsBot,
+			Difficulty:  diff,
+			Avatar:      avatar,
+			Hand:        make([]Card, 0, rules.StartingHandSize),
+			MaxHandSize: rules.StartingHandSize,
 		}
 	}
 
@@ -735,14 +738,15 @@ func PlayCard(g *Game, playerID, cardID, chosenColor string, nowMs int64, opts P
 				pts = totalWon
 			}
 			scores[i] = RoundScore{
-				ID:         p.ID,
-				Name:       p.Name,
-				Avatar:     p.Avatar,
-				IsBot:      p.IsBot,
-				CardsLeft:  len(p.Hand),
-				HandPoints: pts,
-				IsWinner:   p.ID == current.ID,
-				MaxStack:   p.MaxStack,
+				ID:          p.ID,
+				Name:        p.Name,
+				Avatar:      p.Avatar,
+				IsBot:       p.IsBot,
+				CardsLeft:   len(p.Hand),
+				HandPoints:  pts,
+				IsWinner:    p.ID == current.ID,
+				MaxStack:    p.MaxStack,
+				MaxHandSize: p.MaxHandSize,
 			}
 		}
 		g.RoundScores = scores
@@ -794,6 +798,9 @@ func PlayCard(g *Game, playerID, cardID, chosenColor string, nowMs int64, opts P
 			victim := g.Players[nextIndex(g, 1)]
 			drawn := drawFromPile(g, 2)
 			victim.Hand = append(victim.Hand, drawn...)
+			if len(victim.Hand) > victim.MaxHandSize {
+				victim.MaxHandSize = len(victim.Hand)
+			}
 			resetUnoFlags(victim)
 			advanceSteps = 2
 			extraText = fmt.Sprintf(" (%s draws 2!)", victim.Name)
@@ -825,6 +832,9 @@ func PlayCard(g *Game, playerID, cardID, chosenColor string, nowMs int64, opts P
 		} else {
 			drawn := drawFromPile(g, 4)
 			victim.Hand = append(victim.Hand, drawn...)
+			if len(victim.Hand) > victim.MaxHandSize {
+				victim.MaxHandSize = len(victim.Hand)
+			}
 			resetUnoFlags(victim)
 			g.PendingWild4Challenge = nil
 			advanceSteps = 2
@@ -951,6 +961,9 @@ func ChallengeWild4(g *Game, playerID string, nowMs int64) ChallengeResult {
 	if ch.HadMatchingColor && offender != nil {
 		drawn := drawFromPile(g, drawAmt)
 		offender.Hand = append(offender.Hand, drawn...)
+		if len(offender.Hand) > offender.MaxHandSize {
+			offender.MaxHandSize = len(offender.Hand)
+		}
 		resetUnoFlags(offender)
 		g.TurnNumber++
 		text := fmt.Sprintf("%s challenged %s's Wild +4 and WON! %s draws %d cards!",
@@ -969,6 +982,9 @@ func ChallengeWild4(g *Game, playerID string, nowMs int64) ChallengeResult {
 	penaltyTotal := drawAmt + 2
 	drawn := drawFromPile(g, penaltyTotal)
 	current.Hand = append(current.Hand, drawn...)
+	if len(current.Hand) > current.MaxHandSize {
+		current.MaxHandSize = len(current.Hand)
+	}
 	resetUnoFlags(current)
 	g.CurrentIndex = nextIndex(g, 1)
 	g.TurnNumber++
@@ -1001,6 +1017,9 @@ func DrawCard(g *Game, playerID string, nowMs int64) DrawResult {
 		count := g.PendingDrawCount
 		drawn := drawFromPile(g, count)
 		current.Hand = append(current.Hand, drawn...)
+		if len(current.Hand) > current.MaxHandSize {
+			current.MaxHandSize = len(current.Hand)
+		}
 		resetUnoFlags(current)
 		g.PendingDrawCount = 0
 		g.PendingWild4Challenge = nil
@@ -1033,6 +1052,9 @@ func DrawCard(g *Game, playerID string, nowMs int64) DrawResult {
 			c := next[0]
 			drawn = append(drawn, c)
 			current.Hand = append(current.Hand, c)
+			if len(current.Hand) > current.MaxHandSize {
+				current.MaxHandSize = len(current.Hand)
+			}
 			resetUnoFlags(current)
 			if CanPlayCard(c, g) {
 				cc := c
@@ -1085,6 +1107,9 @@ func DrawCard(g *Game, playerID string, nowMs int64) DrawResult {
 
 	card := drawn[0]
 	current.Hand = append(current.Hand, card)
+	if len(current.Hand) > current.MaxHandSize {
+		current.MaxHandSize = len(current.Hand)
+	}
 	resetUnoFlags(current)
 
 	if CanPlayCard(card, g) {
@@ -1192,6 +1217,9 @@ func ApplyUnoPenalty(g *Game, targetPlayerID, catcherName string, nowMs int64) P
 
 	penaltyCards := drawFromPile(g, 2)
 	target.Hand = append(target.Hand, penaltyCards...)
+	if len(target.Hand) > target.MaxHandSize {
+		target.MaxHandSize = len(target.Hand)
+	}
 	target.UnoVulnerable = false
 	target.SaidUno = false
 	target.UnoDeadlineAt = nil
@@ -1266,7 +1294,14 @@ func ChooseBotMove(g *Game, botID string) *BotMove {
 				ShouldSayUno: len(bot.Hand) == 2,
 			}
 		}
-		if rand.Float64() < 0.3 {
+		chalChance := 0.2
+		switch bot.Difficulty {
+		case "bluffer":
+			chalChance = 0.55
+		case "smart":
+			chalChance = 0.3
+		}
+		if rand.Float64() < chalChance {
 			return &BotMove{Action: "challenge_wild4"}
 		}
 		return &BotMove{Action: "draw"}
@@ -1293,37 +1328,64 @@ func ChooseBotMove(g *Game, botID string) *BotMove {
 
 	nextP := g.Players[nextIndex(g, 1)]
 	opponentClose := nextP != nil && len(nextP.Hand) <= 2
+	hoarderThreat := nextP != nil && len(nextP.Hand) <= 3
 
 	chosen := playableCards[0]
-	if bot.Difficulty == "smart" {
+	if bot.Difficulty == "casual" {
+		chosen = playableCards[rand.IntN(len(playableCards))]
+	} else {
 		type scoredCard struct {
 			card  Card
 			score int
 		}
 		scored := make([]scoredCard, len(playableCards))
 		for i, c := range playableCards {
-			score := CardPoints(c)
-			if c.Color == "wild" {
-				score -= 35
-			}
-			if opponentClose && (c.Value == "draw2" || c.Value == "wild4" || c.Value == "skip" || c.Value == "reverse") {
-				score += 60
-			}
+			isAction := c.Value == "draw2" || c.Value == "wild4" || c.Value == "skip" || c.Value == "reverse"
 			sameColor := 0
 			for _, hc := range bot.Hand {
 				if hc.Color == c.Color {
 					sameColor++
 				}
 			}
-			score += sameColor * 4
+			score := CardPoints(c)
+			switch bot.Difficulty {
+			case "bluffer":
+				if c.Value == "wild4" {
+					score += 85
+				} else if c.Value == "wild" {
+					score += 35
+				}
+				if opponentClose && isAction {
+					score += 45
+				}
+				score += sameColor * 2
+			case "hoarder":
+				if isAction {
+					if hoarderThreat {
+						score += 85
+					} else {
+						score -= 45
+					}
+				} else if c.Color == "wild" {
+					score -= 40
+				} else {
+					score = CardPoints(c)*2 + sameColor*3
+				}
+			default: // smart
+				if c.Color == "wild" {
+					score -= 35
+				}
+				if opponentClose && isAction {
+					score += 60
+				}
+				score += sameColor * 4
+			}
 			scored[i] = scoredCard{card: c, score: score}
 		}
 		sort.SliceStable(scored, func(i, j int) bool {
 			return scored[i].score > scored[j].score
 		})
 		chosen = scored[0].card
-	} else {
-		chosen = playableCards[rand.IntN(len(playableCards))]
 	}
 
 	remaining := make([]Card, 0, len(bot.Hand))
@@ -1357,8 +1419,11 @@ func ChooseBotMove(g *Game, botID string) *BotMove {
 		}
 	}
 
-	unoChance := 0.65
-	if bot.Difficulty == "smart" {
+	unoChance := 0.9
+	switch bot.Difficulty {
+	case "casual":
+		unoChance = 0.65
+	case "smart":
 		unoChance = 0.85
 	}
 	shouldSayUno := len(bot.Hand) == 2 && rand.Float64() < unoChance

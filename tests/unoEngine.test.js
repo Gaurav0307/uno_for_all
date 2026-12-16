@@ -325,3 +325,59 @@ test('Draw-Until-Playable keeps drawing until finding a playable card and record
   assert.equal(game.players[0].hand.length, 4);
   assert.ok(Array.isArray(game.history) && game.history.length >= 2);
 });
+
+
+test('Bot archetypes (bluffer and hoarder) follow distinct card strategies', () => {
+  const players = [
+    { id: 'b1', name: 'BluffBot', isBot: true, difficulty: 'bluffer', avatar: '🤖' },
+    { id: 'h1', name: 'HoardBot', isBot: true, difficulty: 'hoarder', avatar: '🦾' },
+  ];
+  const g1 = uno.createGame(players);
+  g1.discardPile = [{ id: 'top', color: 'red', value: '5' }];
+  g1.activeColor = 'red';
+  g1.currentIndex = 0;
+  g1.players[0].hand = [
+    { id: 'r2', color: 'red', value: '2' },
+    { id: 'w4', color: 'wild', value: 'wild4' },
+  ];
+  const bluffMove = uno.chooseBotMove(g1, 'b1');
+  assert.equal(bluffMove.cardId, 'w4');
+
+  const g2 = uno.createGame(players);
+  g2.discardPile = [{ id: 'top', color: 'red', value: '5' }];
+  g2.activeColor = 'red';
+  g2.currentIndex = 1;
+  g2.players[1].hand = [
+    { id: 'r_d2', color: 'red', value: 'draw2' },
+    { id: 'r_9', color: 'red', value: '9' },
+  ];
+  // With opponent at 7 cards, hoarder saves draw2 and sheds high number 9
+  const calmMove = uno.chooseBotMove(g2, 'h1');
+  assert.equal(calmMove.cardId, 'r_9');
+
+  // With opponent down to 2 cards, hoarder unleashes draw2
+  g2.players[0].hand = [
+    { id: 'x1', color: 'blue', value: '1' },
+    { id: 'x2', color: 'green', value: '2' },
+  ];
+  const urgentMove = uno.chooseBotMove(g2, 'h1');
+  assert.equal(urgentMove.cardId, 'r_d2');
+});
+
+test('UnoQR generates valid QR matrix with finder patterns and SVG markup', () => {
+  const qr = require('../public/qr');
+  const mat = qr.generateMatrix('http://localhost:3000/?room=ABC123');
+  assert.ok(mat.length >= 25 && mat.length % 2 === 1);
+  // Top-left 7x7 finder corners & center 3x3 solid
+  assert.equal(mat[0][0], 1);
+  assert.equal(mat[0][6], 1);
+  assert.equal(mat[6][0], 1);
+  assert.equal(mat[3][3], 1);
+  assert.equal(mat[1][1], 0);
+  // Dark module at (size - 8, 8)
+  assert.equal(mat[mat.length - 8][8], 1);
+
+  const svg = qr.toSVG('http://localhost:3000/?room=ABC123', 132);
+  assert.match(svg, /^<svg[^>]+viewBox=/);
+  assert.match(svg, /<path d="M/);
+});

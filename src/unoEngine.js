@@ -101,6 +101,7 @@
       unoVulnerable: false,
       unoDeadlineAt: null,
       maxStack: 0,
+      maxHandSize: rules.startingHandSize,
     }));
 
     for (let r = 0; r < rules.startingHandSize; r++) {
@@ -314,6 +315,7 @@
         handPoints: p.id === current.id ? totalWon : computeHandPoints(p.hand),
         isWinner: p.id === current.id,
         maxStack: p.maxStack || 0,
+        maxHandSize: p.maxHandSize || p.hand.length,
       }));
       const winText = `${current.name} played ${cardLabel}${colorNotice} and won the game!`;
       game.lastAction = {
@@ -356,6 +358,7 @@
         const victim = game.players[nextIndex(game, 1)];
         const drawn = drawFromPile(game, 2);
         victim.hand.push(...drawn);
+        victim.maxHandSize = Math.max(victim.maxHandSize || 0, victim.hand.length);
         resetUnoFlags(victim);
         advanceSteps = 2;
         extraText = ` (${victim.name} draws 2!)`;
@@ -385,6 +388,7 @@
       } else {
         const drawn = drawFromPile(game, 4);
         victim.hand.push(...drawn);
+        victim.maxHandSize = Math.max(victim.maxHandSize || 0, victim.hand.length);
         resetUnoFlags(victim);
         game.pendingWild4Challenge = null;
         advanceSteps = 2;
@@ -467,6 +471,7 @@
     if (ch.hadMatchingColor && offender) {
       const drawn = drawFromPile(game, drawAmt);
       offender.hand.push(...drawn);
+      offender.maxHandSize = Math.max(offender.maxHandSize || 0, offender.hand.length);
       resetUnoFlags(offender);
       game.turnNumber += 1;
       const text = `${current.name} challenged ${offender.name}'s Wild +4 and WON! ${offender.name} draws ${drawn.length} cards!`;
@@ -484,6 +489,7 @@
     const penaltyTotal = drawAmt + 2;
     const drawn = drawFromPile(game, penaltyTotal);
     current.hand.push(...drawn);
+    current.maxHandSize = Math.max(current.maxHandSize || 0, current.hand.length);
     resetUnoFlags(current);
     game.currentIndex = nextIndex(game, 1);
     game.turnNumber += 1;
@@ -514,6 +520,7 @@
       const count = game.pendingDrawCount;
       const drawn = drawFromPile(game, count);
       current.hand.push(...drawn);
+      current.maxHandSize = Math.max(current.maxHandSize || 0, current.hand.length);
       resetUnoFlags(current);
       game.pendingDrawCount = 0;
       game.pendingWild4Challenge = null;
@@ -540,6 +547,7 @@
         const c = next[0];
         drawn.push(c);
         current.hand.push(c);
+        current.maxHandSize = Math.max(current.maxHandSize || 0, current.hand.length);
         resetUnoFlags(current);
         if (canPlayCard(c, game)) {
           playableCard = c;
@@ -587,6 +595,7 @@
 
     const card = drawn[0];
     current.hand.push(card);
+    current.maxHandSize = Math.max(current.maxHandSize || 0, current.hand.length);
     resetUnoFlags(current);
 
     if (canPlayCard(card, game)) {
@@ -680,6 +689,7 @@
 
     const penaltyCards = drawFromPile(game, 2);
     target.hand.push(...penaltyCards);
+    target.maxHandSize = Math.max(target.maxHandSize || 0, target.hand.length);
     target.unoVulnerable = false;
     target.saidUno = false;
     target.unoDeadlineAt = null;
@@ -743,7 +753,8 @@
           shouldSayUno: bot.hand.length === 2,
         };
       }
-      if (Math.random() < 0.3) {
+      const chalChance = bot.difficulty === 'bluffer' ? 0.55 : bot.difficulty === 'smart' ? 0.3 : 0.2;
+      if (Math.random() < chalChance) {
         return { action: 'challenge_wild4' };
       }
       return { action: 'draw' };
@@ -758,23 +769,35 @@
     const playableCards = bot.hand.filter((c) => playableIds.includes(c.id));
     const nextPlayer = game.players[nextIndex(game, 1)];
     const opponentCloseToWinning = nextPlayer && nextPlayer.hand.length <= 2;
+    const hoarderThreat = nextPlayer && nextPlayer.hand.length <= 3;
 
     let chosen = playableCards[0];
-    if (bot.difficulty === 'smart') {
+    if (bot.difficulty === 'casual') {
+      chosen = playableCards[Math.floor(Math.random() * playableCards.length)];
+    } else {
       const scored = playableCards.map((card) => {
-        let score = cardPoints(card);
-        if (card.color === 'wild') score -= 35;
-        if (opponentCloseToWinning && (card.value === 'draw2' || card.value === 'wild4' || card.value === 'skip' || card.value === 'reverse')) {
-          score += 60;
-        }
+        const isAction =
+          card.value === 'draw2' || card.value === 'wild4' || card.value === 'skip' || card.value === 'reverse';
         const sameColorCount = bot.hand.filter((c) => c.color === card.color).length;
-        score += sameColorCount * 4;
+        let score = cardPoints(card);
+        if (bot.difficulty === 'bluffer') {
+          if (card.value === 'wild4') score += 85;
+          else if (card.value === 'wild') score += 35;
+          if (opponentCloseToWinning && isAction) score += 45;
+          score += sameColorCount * 2;
+        } else if (bot.difficulty === 'hoarder') {
+          if (isAction) score += hoarderThreat ? 85 : -45;
+          else if (card.color === 'wild') score -= 40;
+          else score = cardPoints(card) * 2 + sameColorCount * 3;
+        } else {
+          if (card.color === 'wild') score -= 35;
+          if (opponentCloseToWinning && isAction) score += 60;
+          score += sameColorCount * 4;
+        }
         return { card, score };
       });
       scored.sort((a, b) => b.score - a.score);
       chosen = scored[0].card;
-    } else {
-      chosen = playableCards[Math.floor(Math.random() * playableCards.length)];
     }
 
     const remainingAfterPlay = bot.hand.filter((c) => c.id !== chosen.id);
@@ -788,7 +811,7 @@
       if (opponents.length > 0) swapTargetId = opponents[0].id;
     }
 
-    const unoChance = bot.difficulty === 'smart' ? 0.85 : 0.65;
+    const unoChance = bot.difficulty === 'casual' ? 0.65 : bot.difficulty === 'smart' ? 0.85 : 0.9;
     const shouldSayUno = bot.hand.length === 2 && Math.random() < unoChance;
 
     return {
