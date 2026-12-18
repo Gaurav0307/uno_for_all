@@ -106,17 +106,18 @@ func (s *Server) ListenAndServe(addr string) error {
 	return s.HTTP.Serve(ln)
 }
 
-// Close gracefully closes all WebSocket clients, timers, SQLite DB, and HTTP server.
+// Close gracefully closes all WebSocket clients, HTTP listeners, timers, and SQLite DB.
 func (s *Server) Close() error {
 	s.WS.CloseAll()
-	s.RoomManager.Close()
-	_ = s.StatsStore.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 	defer cancel()
-	if err := s.HTTP.Shutdown(ctx); err != nil {
-		return s.HTTP.Close()
+	httpErr := s.HTTP.Shutdown(ctx)
+	if httpErr != nil {
+		httpErr = s.HTTP.Close()
 	}
-	return nil
+	s.RoomManager.Close()
+	_ = s.StatsStore.Close()
+	return httpErr
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {

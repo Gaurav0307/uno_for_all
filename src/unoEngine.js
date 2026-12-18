@@ -257,18 +257,33 @@
     // If player has 1 card left and never pressed UNO!, playing the final card triggers the +2 penalty!
     if (current.hand.length === 1 && current.unoVulnerable && !current.saidUno) {
       const penaltyRes = applyUnoPenalty(game, current.id, null, now);
+      let extraStackCount = 0;
+      if (game.pendingDrawCount > 0) {
+        const stackDrawn = drawFromPile(game, game.pendingDrawCount);
+        current.hand.push(...stackDrawn);
+        current.maxHandSize = Math.max(current.maxHandSize || 0, current.hand.length);
+        extraStackCount = stackDrawn.length;
+      }
+      game.pendingDrawCount = 0;
+      game.pendingWild4Challenge = null;
       game.drawnCardId = null;
-      game.currentIndex = nextIndex(game, 1);
-      game.turnNumber += 1;
+      if (!opts.jumpedIn) {
+        game.currentIndex = nextIndex(game, 1);
+        game.turnNumber += 1;
+      }
+      const msgText = extraStackCount > 0
+        ? `${penaltyRes.text} (+${extraStackCount} unresolved stack)`
+        : penaltyRes.text;
       return {
         ok: true,
         penalizedForNoUno: true,
-        events: [{ type: 'uno_penalty', playerId: current.id, playerName: current.name, text: penaltyRes.text }],
+        events: [{ type: 'uno_penalty', playerId: current.id, playerName: current.name, text: msgText }],
       };
     }
 
+    const wasStacked = game.pendingDrawCount > 0;
     const prevActiveColor = game.activeColor;
-    const hadMatchingColor = current.hand.some((c) => c.id !== card.id && c.color === prevActiveColor);
+    const hadMatchingColor = !wasStacked && current.hand.some((c) => c.id !== card.id && c.color === prevActiveColor);
 
     current.hand.splice(cardIdx, 1);
     game.discardPile.push(card);
@@ -450,8 +465,13 @@
     }
     const idx = game.players.findIndex((p) => p.id === playerId);
     if (idx === -1) return { ok: false, error: 'Player not found.' };
+    const prevIndex = game.currentIndex;
     game.currentIndex = idx;
-    return playCard(game, playerId, cardId, null, now, { ...opts, jumpedIn: true });
+    const res = playCard(game, playerId, cardId, null, now, { ...opts, jumpedIn: true });
+    if (res.penalizedForNoUno) {
+      game.currentIndex = prevIndex;
+    }
+    return res;
   }
 
   function challengeWild4(game, playerId, now = Date.now()) {

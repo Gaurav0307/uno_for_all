@@ -671,3 +671,128 @@ test('Ping/pong RTT echo, bot persona rules, badges, and priority reclaim after 
     await srv.close();
   }
 });
+
+test('Malformed URLs, oversized WS fragments, short tokens, host eviction takeover, and multi-UNO timers behave safely', async () => {
+  const net = require('node:net');
+  const crypto = require('node:crypto');
+  const srv = createUnoServer({ dbPath: ':memory:' });
+  await new Promise((r) => srv.httpServer.listen(0, '127.0.0.1', r));
+  const { port } = srv.httpServer.address();
+
+  try {
+    // 1. Malformed HTTP request URL returns 400 Bad Request instead of crashing server
+    const httpResp = await new Promise((resolve, reject) => {
+      const sock = net.connect(port, '127.0.0.1', () => {
+        sock.write('GET http://[::1/bad HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n');
+      });
+      let out = '';
+      sock.on('data', (d) => { out += d.toString(); });
+      sock.on('end', () => resolve(out));
+      sock.on('error', reject);
+    });
+    assert.match(httpResp, /^HTTP\/1\.1 400 /);
+
+    // 2. Malformed WS upgrade URL returns 400 Bad Request cleanly
+    const wsUpgradeResp = await new Promise((resolve, reject) => {
+      const sock = net.connect(port, '127.0.0.1', () => {
+        const key = crypto.randomBytes(16).toString('base64');
+        sock.write(
+          `GET http://[::1/ws HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ${key}\r\nSec-WebSocket-Version: 13\r\n\r\n`
+        );
+      });
+      let out = '';
+      sock.on('data', (d) => { out += d.toString(); });
+      sock.on('end', () => resolve(out));
+      sock.on('error', reject);
+    });
+    assert.match(wsUpgradeResp, /^HTTP\/1\.1 400 /);
+
+    // 3. Oversized fragmented WebSocket payload (>1MB) is closed without crashing server
+    await new Promise((resolve, reject) => {
+      const sock = net.connect(port, '127.0.0.1', () => {
+        const key = crypto.randomBytes(16).toString('base64');
+        sock.write(
+          `GET /ws HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ${key}\r\nSec-WebSocket-Version: 13\r\n\r\n`
+        );
+      });
+      let upgraded = false;
+      sock.on('data', (chunk) => {
+        if (!upgraded && chunk.toString().includes('101 Switching Protocols')) {
+          upgraded = true;
+          const sendMaskedFrag = (fin, opcode, payloadLen) => {
+            const mask = crypto.randomBytes(4);
+            const hdr = Buffer.alloc(14);
+            hdr[0] = (fin ? 0x80 : 0x00) | opcode;
+            hdr[1] = 0x80 | 127;
+            hdr.writeBigUInt64BE(BigInt(payloadLen), 2);
+            mask.copy(hdr, 10);
+            const zeros = Buffer.alloc(payloadLen); // already XORed with mask below
+            for (let i = 0; i < payloadLen; i++) zeros[i] = mask[i % 4];
+            sock.write(Buffer.concat([hdr, zeros]));
+          };
+          sendMaskedFrag(false, 0x1, 600 * 1024);
+          sendMaskedFrag(true, 0x0, 600 * 1024);
+        }
+      });
+      sock.on('close', resolve);
+      sock.on('error', () => resolve());
+      setTimeout(() => reject(new Error('Expected server to close oversized fragmented WS')), 2000);
+    });
+
+    // 4. Short hello token + Host eviction transfers hostId + say_uno keeps peer UNO timer
+    const host = await connectClient(port, 'HostUser');
+    const guest = await connectClient(port, 'GuestUser');
+    const shortWs = new WebSocket(`ws://127.0.0.1:${port}/ws`);
+    const shortWelcome = await new Promise((resolve, reject) => {
+      shortWs.addEventListener('open', () => shortWs.send(JSON.stringify({ type: 'hello', token: 'ab', name: '' })));
+      shortWs.addEventListener('message', (ev) => {
+        const m = JSON.parse(ev.data);
+        if (m.type === 'welcome') resolve(m);
+      });
+      shortWs.addEventListener('error', reject);
+    });
+    assert.equal(shortWelcome.token, 'ab');
+    assert.equal(shortWelcome.profile.name, 'Player-AB');
+    shortWs.close();
+
+    host.send('create_room', { settings: { maxPlayers: 3, turnTimeSec: 0, unoGraceMs: 250 } });
+    const created = await host.waitFor((m) => m.type === 'room_state');
+    const roomId = created.room.id;
+    guest.send('join_room', { roomId });
+    await guest.waitFor((m) => m.type === 'room_state' && m.room.seats.length === 2);
+
+    const p3 = await connectClient(port, 'ThirdUser');
+    p3.send('join_room', { roomId });
+    await p3.waitFor((m) => m.type === 'room_state' && m.room.seats.length === 3);
+
+    host.send('start_game');
+    await guest.waitFor((m) => m.type === 'room_state' && m.room.status === 'playing');
+
+    const room = srv.roomManager.rooms.get(roomId);
+    // Two players both unoVulnerable: p1 shouts UNO, p3 timer MUST survive
+    room.game.players[0].hand = [{ id: 'a1', color: 'red', value: '1' }];
+    room.game.players[0].unoVulnerable = true;
+    room.game.players[0].unoDeadlineAt = Date.now() + 5000;
+    room.game.players[2].hand = [{ id: 'c1', color: 'blue', value: '2' }];
+    room.game.players[2].unoVulnerable = true;
+    room.game.players[2].unoDeadlineAt = Date.now() + 5000;
+    srv.roomManager._syncUnoTimers(room);
+    host.send('say_uno');
+    await guest.waitFor(
+      (m) => m.type === 'room_state' && m.room.game && m.room.game.players[0] && m.room.game.players[0].saidUno === true
+    );
+    assert.equal(room.unoTimers.has(room.seats[2].id), true);
+
+    // Host disconnects and is evicted -> remaining human becomes host!
+    host.close();
+    await new Promise((r) => setTimeout(r, 40));
+    srv.roomManager._evictDisconnectedSeat(roomId, host.welcome.token);
+    const updatedState = await guest.waitFor((m) => m.type === 'room_state' && m.room.hostId === room.seats[1].id);
+    assert.equal(updatedState.room.hostId, room.seats[1].id);
+
+    guest.close();
+    p3.close();
+  } finally {
+    await srv.close();
+  }
+});

@@ -387,3 +387,71 @@ func TestBotArchetypesBlufferAndHoarder(t *testing.T) {
 		t.Fatalf("expected hoarder to play draw2 on threat, got %+v", mv)
 	}
 }
+
+func TestJumpInUnoPenaltyPreservesTurnOrder(t *testing.T) {
+	g := CreateGame(makePlayers(3), CreateOptions{JumpIn: true}, 1000)
+	g.DiscardPile = []Card{{ID: "top", Color: "green", Value: "6"}}
+	g.ActiveColor = "green"
+	g.CurrentIndex = 0
+	g.Players[2].Hand = []Card{{ID: "dup_last", Color: "green", Value: "6"}}
+	g.Players[2].UnoVulnerable = true
+	g.DrawPile = []Card{
+		{ID: "d1", Color: "red", Value: "1"},
+		{ID: "d2", Color: "blue", Value: "2"},
+		{ID: "d3", Color: "yellow", Value: "3"},
+	}
+
+	res := JumpInCard(g, "p3", "dup_last", 1100, PlayOptions{})
+	if !res.OK || !res.PenalizedForNoUno || g.WinnerID != nil {
+		t.Fatalf("expected penalized jump-in without win, got %+v winner=%v", res, g.WinnerID)
+	}
+	if len(g.Players[2].Hand) != 3 {
+		t.Fatalf("expected 3 cards (1 kept + 2 penalty) on jumper, got %d", len(g.Players[2].Hand))
+	}
+	if GetCurrentPlayer(g).ID != "p1" {
+		t.Fatalf("expected turn to remain on p1, got %s", GetCurrentPlayer(g).ID)
+	}
+}
+
+func TestFinalCardPenaltyAndStackedWild4Bluff(t *testing.T) {
+	trueVal := true
+	g1 := CreateGame(makePlayers(2), CreateOptions{Stacking: &trueVal}, 1000)
+	g1.DiscardPile = []Card{{ID: "top_d2", Color: "red", Value: "draw2"}}
+	g1.ActiveColor = "red"
+	g1.CurrentIndex = 0
+	g1.PendingDrawCount = 2
+	g1.Players[0].Hand = []Card{{ID: "last_d2", Color: "red", Value: "draw2"}}
+	g1.Players[0].UnoVulnerable = true
+	g1.Players[1].Hand = []Card{{ID: "p2_1", Color: "blue", Value: "4"}}
+	g1.DrawPile = []Card{
+		{ID: "d1", Color: "blue", Value: "1"},
+		{ID: "d2", Color: "green", Value: "2"},
+		{ID: "d3", Color: "yellow", Value: "3"},
+		{ID: "d4", Color: "red", Value: "4"},
+		{ID: "d5", Color: "blue", Value: "5"},
+		{ID: "d6", Color: "green", Value: "6"},
+	}
+	r1 := PlayCard(g1, "p1", "last_d2", "", 1100, PlayOptions{})
+	if !r1.OK || !r1.PenalizedForNoUno || g1.PendingDrawCount != 0 || g1.PendingWild4Challenge != nil || len(g1.Players[0].Hand) != 5 {
+		t.Fatalf("unexpected final-card draw stack penalty state: res=%+v pending=%d hand=%d", r1, g1.PendingDrawCount, len(g1.Players[0].Hand))
+	}
+
+	g2 := CreateGame(makePlayers(2), CreateOptions{Stacking: &trueVal, ChallengeWild4: &trueVal}, 1000)
+	g2.DiscardPile = []Card{{ID: "top_w4", Color: "wild", Value: "wild4"}}
+	g2.ActiveColor = "red"
+	g2.CurrentIndex = 0
+	g2.PendingDrawCount = 4
+	g2.Players[0].Hand = []Card{
+		{ID: "my_w4", Color: "wild", Value: "wild4"},
+		{ID: "my_r2", Color: "red", Value: "2"},
+	}
+	g2.Players[1].Hand = []Card{{ID: "p2_a", Color: "blue", Value: "7"}}
+	r2 := PlayCard(g2, "p1", "my_w4", "blue", 1100, PlayOptions{})
+	if !r2.OK || g2.PendingWild4Challenge == nil || g2.PendingWild4Challenge.HadMatchingColor {
+		t.Fatalf("stacked Wild+4 should not set HadMatchingColor=true: res=%+v challenge=%+v", r2, g2.PendingWild4Challenge)
+	}
+	ch := ChallengeWild4(g2, "p2", 1200)
+	if !ch.OK || ch.WonChallenge {
+		t.Fatalf("challenging stacked Wild+4 should fail: %+v", ch)
+	}
+}

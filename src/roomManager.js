@@ -239,6 +239,7 @@ class RoomManager {
           const seat = room.seats.find((s) => s.token === token);
           if (seat) {
             seat.connected = false;
+            if (room.rematchVotes) room.rematchVotes.delete(seat.id);
             this._broadcastRoomState(room);
             if (seat.disconnectTimer) clearTimeout(seat.disconnectTimer);
             seat.disconnectTimer = setTimeout(() => {
@@ -270,11 +271,24 @@ class RoomManager {
         gPlayer.difficulty = 'smart';
         gPlayer.name = seat.name;
       }
+      if (room.hostId === seat.id) {
+        const nextHuman = room.seats.find((s) => !s.isBot && s.id !== seat.id);
+        if (nextHuman) {
+          room.hostId = nextHuman.id;
+          this._addSystemChat(room, `${nextHuman.name} is now the room host.`);
+        }
+      }
       this._addSystemChat(room, `${seat.name} took over for disconnected player.`);
       this._broadcastRoomState(room);
-      this._scheduleNextAutomation(room);
+      const cur = uno.getCurrentPlayer(room.game);
+      if (cur && cur.id === seat.id) {
+        this._scheduleNextAutomation(room);
+      }
     } else {
       this._removeSeatFromRoom(room, seat.id);
+      if (this.rooms.has(room.id)) {
+        this._broadcastRoomState(room);
+      }
     }
 
     if (!room.game || room.status !== 'playing') {
@@ -283,9 +297,10 @@ class RoomManager {
         session.roomId = null;
       }
     }
+    this._broadcastPublicRooms();
   }
 
-  _reclaimFormerBotSeat(room, session) {
+  _reclaimFormerBotSeat(room, session, deferChat = false) {
     if (!room || !session) return null;
     const botSeat = room.seats.find((s) => s.isBot && s.formerToken === session.token);
     if (!botSeat) return null;
@@ -312,8 +327,62 @@ class RoomManager {
       }
     }
     session.roomId = room.id;
-    this._addSystemChat(room, `🔄 ${botSeat.name} reconnected and reclaimed their seat!`);
+    if (!deferChat) {
+      this._addSystemChat(room, `🔄 ${botSeat.name} reconnected and reclaimed their seat!`);
+    }
     return botSeat;
+  }
+
+  _syncSessionRoomAfterAuth(session) {
+    const room = session.roomId ? this.rooms.get(session.roomId) : null;
+    if (!room) {
+      session.roomId = null;
+      return { room: null, seat: null, spec: null, reclaimedName: null };
+    }
+    let seat = room.seats.find((s) => s.token === session.token);
+    let reclaimedName = null;
+    if (!seat) {
+      seat = this._reclaimFormerBotSeat(room, session, true);
+      if (seat) reclaimedName = seat.name;
+    }
+    const spec = room.spectators.find((sp) => sp.token === session.token);
+    if (seat) {
+      seat.connected = true;
+      seat.name = session.name;
+      seat.avatar = session.avatar;
+      if (seat.disconnectTimer) {
+        clearTimeout(seat.disconnectTimer);
+        seat.disconnectTimer = null;
+      }
+      if (room.game) {
+        const gp = room.game.players.find((p) => p.id === seat.id);
+        if (gp) {
+          gp.name = seat.name;
+          gp.avatar = seat.avatar;
+        }
+      }
+    } else if (spec) {
+      spec.connected = true;
+      spec.name = session.name;
+      spec.avatar = session.avatar;
+    } else {
+      session.roomId = null;
+    }
+    return { room, seat, spec, reclaimedName };
+  }
+
+  _sendReconnectedRoomState(session, sync) {
+    const { room, seat, spec, reclaimedName } = sync;
+    if (!room || !session.roomId) return;
+    if (seat) {
+      this._sendRoomStateToSession(session, room, seat.id, false, null, true);
+    } else if (spec) {
+      this._sendRoomStateToSession(session, room, spec.id, true, null, true);
+    }
+    if (reclaimedName) {
+      this._addSystemChat(room, `🔄 ${reclaimedName} reconnected and reclaimed their seat!`);
+    }
+    this._broadcastRoomState(room);
   }
 
   _handleMessage(ws, msg) {
@@ -322,38 +391,7 @@ class RoomManager {
 
     if (type === 'hello') {
       const session = this._getOrCreateSession(ws, msg.token, msg.name, msg.avatar);
-      const room = session.roomId ? this.rooms.get(session.roomId) : null;
-      if (room) {
-        let seat = room.seats.find((s) => s.token === session.token);
-        if (!seat) {
-          seat = this._reclaimFormerBotSeat(room, session);
-        }
-        const spec = room.spectators.find((sp) => sp.token === session.token);
-        if (seat) {
-          seat.connected = true;
-          seat.name = session.name;
-          seat.avatar = session.avatar;
-          if (seat.disconnectTimer) {
-            clearTimeout(seat.disconnectTimer);
-            seat.disconnectTimer = null;
-          }
-          if (room.game) {
-            const gp = room.game.players.find((p) => p.id === seat.id);
-            if (gp) {
-              gp.name = seat.name;
-              gp.avatar = seat.avatar;
-            }
-          }
-        } else if (spec) {
-          spec.connected = true;
-          spec.name = session.name;
-          spec.avatar = session.avatar;
-        } else {
-          session.roomId = null;
-        }
-      } else {
-        session.roomId = null;
-      }
+      const sync = this._syncSessionRoomAfterAuth(session);
 
       this._send(session, {
         type: 'welcome',
@@ -363,16 +401,7 @@ class RoomManager {
         publicRooms: this._getPublicRoomSummaries(),
       });
 
-      if (room && session.roomId) {
-        const seat = room.seats.find((s) => s.token === session.token);
-        const spec = room.spectators.find((sp) => sp.token === session.token);
-        if (seat) {
-          this._sendRoomStateToSession(session, room, seat.id, false, null, true);
-        } else if (spec) {
-          this._sendRoomStateToSession(session, room, spec.id, true, null, true);
-        }
-        this._broadcastRoomState(room);
-      }
+      this._sendReconnectedRoomState(session, sync);
       return;
     }
 
@@ -427,6 +456,7 @@ class RoomManager {
           existingStats ? existingStats.name : session.name,
           existingStats ? existingStats.avatar : session.avatar
         );
+        const sync = this._syncSessionRoomAfterAuth(nextSession);
         this._send(nextSession, {
           type: 'welcome',
           token: nextSession.token,
@@ -435,6 +465,7 @@ class RoomManager {
           publicRooms: this._getPublicRoomSummaries(),
           restored: Boolean(existingStats),
         });
+        this._sendReconnectedRoomState(nextSession, sync);
         break;
       }
       case 'get_leaderboard': {
@@ -506,9 +537,16 @@ class RoomManager {
         }
         room.lastActivityAt = Date.now();
 
-        const existingSeat =
-          room.seats.find((s) => s.token === session.token) || this._reclaimFormerBotSeat(room, session);
+        let existingSeat = room.seats.find((s) => s.token === session.token);
+        let reclaimedFromBot = false;
+        if (!existingSeat) {
+          existingSeat = this._reclaimFormerBotSeat(room, session, true);
+          reclaimedFromBot = Boolean(existingSeat);
+        }
         if (existingSeat) {
+          if (session.roomId && session.roomId !== room.id) {
+            this._leaveCurrentRoom(session);
+          }
           existingSeat.connected = true;
           existingSeat.name = session.name;
           existingSeat.avatar = session.avatar;
@@ -516,15 +554,30 @@ class RoomManager {
             clearTimeout(existingSeat.disconnectTimer);
             existingSeat.disconnectTimer = null;
           }
+          if (room.game) {
+            const gp = room.game.players.find((p) => p.id === existingSeat.id);
+            if (gp) {
+              gp.name = session.name;
+              gp.avatar = session.avatar;
+            }
+          }
           session.roomId = room.id;
           this._sendRoomStateToSession(session, room, existingSeat.id, false, null, true);
+          if (reclaimedFromBot) {
+            this._addSystemChat(room, `🔄 ${existingSeat.name} reconnected and reclaimed their seat!`);
+          }
           this._broadcastRoomState(room);
           return;
         }
 
         const existingSpec = room.spectators.find((sp) => sp.token === session.token);
         if (existingSpec) {
+          if (session.roomId && session.roomId !== room.id) {
+            this._leaveCurrentRoom(session);
+          }
           existingSpec.connected = true;
+          existingSpec.name = session.name;
+          existingSpec.avatar = session.avatar;
           session.roomId = room.id;
           this._sendRoomStateToSession(session, room, existingSpec.id, true, null, true);
           this._broadcastRoomState(room);
@@ -571,7 +624,7 @@ class RoomManager {
 
         if (room.status === 'playing' && room.game) {
           const botSeat =
-            room.seats.find((s) => s.isBot && !s.token && s.name.endsWith(' (Bot)')) ||
+            room.seats.find((s) => s.isBot && (s.formerToken || (!s.token && s.name.endsWith(' (Bot)')))) ||
             room.seats.find((s) => s.isBot);
           if (!botSeat) {
             this._send(session, { type: 'error', message: 'No Robot seats available to take over right now.' });
@@ -581,6 +634,7 @@ class RoomManager {
           const oldName = botSeat.name;
           botSeat.isBot = false;
           botSeat.token = session.token;
+          botSeat.formerToken = null;
           botSeat.name = session.name;
           botSeat.avatar = session.avatar;
           botSeat.connected = true;
@@ -643,6 +697,10 @@ class RoomManager {
         break;
       }
       case 'fill_matchmaking_with_bots': {
+        if (this.rooms.size >= MAX_ROOMS) {
+          this._send(session, { type: 'error', message: 'Server room limit reached. Please try again shortly.' });
+          return;
+        }
         const entry = this.matchQueue.find((q) => q.token === session.token);
         if (!entry) return;
         this._removeFromQueue(session.token);
@@ -745,14 +803,18 @@ class RoomManager {
           const seat = room.seats.find((s) => s.token === session.token);
           if (!seat) return;
           if (!room.rematchVotes) room.rematchVotes = new Set();
-          if (!room.rematchVotes.has(seat.id)) {
+          const alreadyVoted = room.rematchVotes.has(seat.id);
+          if (!alreadyVoted) {
             room.rematchVotes.add(seat.id);
           }
           const humanSeats = room.seats.filter((s) => !s.isBot && s.connected);
-          const allReady = humanSeats.length > 0 && humanSeats.every((s) => room.rematchVotes.has(s.id));
+          const readyCount = humanSeats.filter((s) => room.rematchVotes.has(s.id)).length;
+          const allReady = humanSeats.length > 0 && readyCount === humanSeats.length;
           if (!allReady) {
-            this._addSystemChat(room, `🔄 ${seat.name} wants a rematch (${room.rematchVotes.size}/${humanSeats.length} ready).`);
-            this._broadcastRoomState(room);
+            if (!alreadyVoted) {
+              this._addSystemChat(room, `🔄 ${seat.name} wants a rematch (${readyCount}/${humanSeats.length} ready).`);
+              this._broadcastRoomState(room);
+            }
             return;
           }
         } else {
@@ -847,7 +909,7 @@ class RoomManager {
           return;
         }
         this._addSystemChat(room, `${seat.name} shouted UNO!`);
-        this._clearUnoTimers(room);
+        this._syncUnoTimers(room);
         this._broadcastRoomState(room, 'uno');
         break;
       }
@@ -866,7 +928,7 @@ class RoomManager {
           this.statsStore.recordUnoCatch(session.token);
         }
         this._addSystemChat(room, res.text);
-        this._clearUnoTimers(room);
+        this._syncUnoTimers(room);
         this._broadcastRoomState(room, 'uno_penalty');
         break;
       }
@@ -1006,6 +1068,7 @@ class RoomManager {
     const idx = room.seats.findIndex((s) => s.id === seatId);
     if (idx === -1) return;
     const [removed] = room.seats.splice(idx, 1);
+    if (room.rematchVotes) room.rematchVotes.delete(seatId);
     if (removed.disconnectTimer) clearTimeout(removed.disconnectTimer);
 
     if (room.seats.filter((s) => !s.isBot).length === 0) {
@@ -1038,6 +1101,7 @@ class RoomManager {
 
     const seat = room.seats.find((s) => s.token === session.token);
     if (!seat) return;
+    if (room.rematchVotes) room.rematchVotes.delete(seat.id);
 
     if (room.status === 'playing' && room.game) {
       const remainingHumans = room.seats.filter((s) => !s.isBot && s.id !== seat.id);
@@ -1057,10 +1121,14 @@ class RoomManager {
       }
       if (room.hostId === seat.id) {
         room.hostId = remainingHumans[0].id;
+        this._addSystemChat(room, `${remainingHumans[0].name} is now the room host.`);
       }
       this._addSystemChat(room, `${seat.name} took over the seat.`);
       this._broadcastRoomState(room);
-      this._scheduleNextAutomation(room);
+      const cur = uno.getCurrentPlayer(room.game);
+      if (cur && cur.id === seat.id) {
+        this._scheduleNextAutomation(room);
+      }
     } else {
       this._removeSeatFromRoom(room, seat.id);
       if (this.rooms.has(room.id)) {
@@ -1075,6 +1143,11 @@ class RoomManager {
     this._clearAllTimers(room);
     for (const seat of room.seats) {
       if (seat.disconnectTimer) clearTimeout(seat.disconnectTimer);
+      for (const t of [seat.token, seat.formerToken]) {
+        if (!t) continue;
+        const s = this.sessions.get(t);
+        if (s && s.roomId === roomId) s.roomId = null;
+      }
     }
     for (const sp of room.spectators) {
       const s = this.sessions.get(sp.token);
@@ -1327,6 +1400,7 @@ class RoomManager {
   }
 
   _launchMatchedRoom(entries) {
+    if (this.rooms.size >= MAX_ROOMS) return;
     const sessions = entries
       .map((e) => this.sessions.get(e.token))
       .filter((s) => s && s.connected);

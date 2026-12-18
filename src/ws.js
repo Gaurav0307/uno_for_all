@@ -108,6 +108,13 @@ class WebSocketClient extends EventEmitter {
     if (opcode === 0x0) {
       if (this.fragmentedOpcode === null) return;
       this.fragmentedChunks.push(payload);
+      const totalLen = this.fragmentedChunks.reduce((sum, b) => sum + b.length, 0);
+      if (totalLen > 1024 * 1024) {
+        this.fragmentedOpcode = null;
+        this.fragmentedChunks = [];
+        this.close(1009, 'Message too large');
+        return;
+      }
       if (fin) {
         const full = Buffer.concat(this.fragmentedChunks);
         const origOpcode = this.fragmentedOpcode;
@@ -123,6 +130,8 @@ class WebSocketClient extends EventEmitter {
         this.fragmentedOpcode = opcode;
         this.fragmentedChunks = [payload];
       } else {
+        this.fragmentedOpcode = null;
+        this.fragmentedChunks = [];
         this._dispatchMessage(opcode, payload);
       }
     }
@@ -159,7 +168,10 @@ class WebSocketClient extends EventEmitter {
     try {
       this.socket.write(Buffer.concat([header, payload]));
     } catch {
+      const wasOpen = this.readyState !== 3;
       this.readyState = 3;
+      if (!this.socket.destroyed) this.socket.destroy();
+      if (wasOpen) this.emit('close');
     }
   }
 
@@ -178,7 +190,8 @@ class WebSocketClient extends EventEmitter {
   close(code = 1000, reason = '') {
     if (this.readyState >= 2) return;
     this.readyState = 2;
-    const reasonBuf = Buffer.from(reason, 'utf8');
+    let reasonBuf = Buffer.from(reason, 'utf8');
+    if (reasonBuf.length > 123) reasonBuf = reasonBuf.subarray(0, 123);
     const payload = Buffer.alloc(2 + reasonBuf.length);
     payload.writeUInt16BE(code, 0);
     reasonBuf.copy(payload, 2);
@@ -226,7 +239,18 @@ function attachWebSocketServer(
     socket.on('error', () => {
       if (!socket.destroyed) socket.destroy();
     });
-    const reqUrl = new URL(req.url || '/', 'http://localhost');
+    let reqUrl;
+    try {
+      reqUrl = new URL(req.url || '/', 'http://localhost');
+    } catch {
+      try {
+        socket.write('HTTP/1.1 400 Bad Request\r\n\r\n');
+      } catch {
+        // Ignore
+      }
+      socket.destroy();
+      return;
+    }
     if (reqUrl.pathname !== path) {
       socket.destroy();
       return;
@@ -305,10 +329,11 @@ function attachWebSocketServer(
   });
 
   const heartbeat = setInterval(() => {
-    for (const client of clients) {
+    for (const client of Array.from(clients)) {
       if (!client.isAlive) {
         client.close(1001, 'Heartbeat timeout');
         clients.delete(client);
+        decrementIp(client.ip);
         continue;
       }
       client.isAlive = false;

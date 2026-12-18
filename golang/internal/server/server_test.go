@@ -1086,6 +1086,155 @@ func TestPingPongQRBadgesAndPriorityReclaim(t *testing.T) {
 	}
 }
 
+func TestShortTokenNoPanicUnmaskedFrameHostEvictionAndUnoTimers(t *testing.T) {
+	srv, addr := startTestServer(t, Options{})
+
+	// 1. Short hello token (<4 chars) must not panic in getOrCreateSessionLocked
+	shortC, shortWelcome, err := dialTestWSWithHello(addr, map[string]any{"token": "ab"})
+	if err != nil {
+		t.Fatalf("short token hello failed: %v", err)
+	}
+	if shortWelcome["token"] != "ab" {
+		t.Fatalf("expected token ab back, got %v", shortWelcome["token"])
+	}
+	prof := mapField(shortWelcome, "profile")
+	if prof["name"] != "Player-AB" {
+		t.Fatalf("expected fallback Player-AB, got %v", prof["name"])
+	}
+	shortC.close()
+
+	// 2. Unmasked client frame is rejected cleanly without crashing server
+	rawConn, err := net.DialTimeout("tcp", addr, 2*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rawKey [16]byte
+	_, _ = rand.Read(rawKey[:])
+	key := base64.StdEncoding.EncodeToString(rawKey[:])
+	req := strings.Join([]string{
+		"GET /ws HTTP/1.1",
+		"Host: " + addr,
+		"Upgrade: websocket",
+		"Connection: Upgrade",
+		"Sec-WebSocket-Key: " + key,
+		"Sec-WebSocket-Version: 13",
+		"\r\n",
+	}, "\r\n")
+	_, _ = rawConn.Write([]byte(req))
+	br := bufio.NewReader(rawConn)
+	_, _ = http.ReadResponse(br, &http.Request{Method: "GET"})
+	_, _ = rawConn.Write([]byte{0x81, 0x02, 'h', 'i'}) // unmasked text frame
+	_ = rawConn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	buf := make([]byte, 32)
+	n, readErr := br.Read(buf)
+	_ = rawConn.Close()
+	if readErr != io.EOF && (n < 2 || (buf[0]&0x0f) != 8) {
+		t.Fatalf("expected WebSocket close or EOF on unmasked client frame, got n=%d err=%v", n, readErr)
+	}
+
+	// 3. Host eviction mid-game transfers HostID and say_uno preserves peer UNO timer
+	host, hostWelcome, err := dialTestWS(addr, "HostGo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer host.close()
+	hostToken, _ := hostWelcome["token"].(string)
+
+	guest, _, err := dialTestWS(addr, "GuestGo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer guest.close()
+
+	p3, _, err := dialTestWS(addr, "ThirdGo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p3.close()
+
+	_ = host.send("create_room", map[string]any{"settings": map[string]any{"maxPlayers": 3, "turnTimeSec": 0}})
+	created, err := host.waitFor(func(m map[string]any) bool { return m["type"] == "room_state" }, 3*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	roomID, _ := mapField(created, "room")["id"].(string)
+
+	_ = guest.send("join_room", map[string]any{"roomId": roomID})
+	_, _ = guest.waitFor(func(m map[string]any) bool {
+		if m["type"] != "room_state" {
+			return false
+		}
+		seats, _ := mapField(m, "room")["seats"].([]any)
+		return len(seats) == 2
+	}, 3*time.Second)
+
+	_ = p3.send("join_room", map[string]any{"roomId": roomID})
+	_, _ = p3.waitFor(func(m map[string]any) bool {
+		if m["type"] != "room_state" {
+			return false
+		}
+		seats, _ := mapField(m, "room")["seats"].([]any)
+		return len(seats) == 3
+	}, 3*time.Second)
+
+	_ = host.send("start_game", nil)
+	_, err = guest.waitFor(func(m map[string]any) bool {
+		return m["type"] == "room_state" && mapField(m, "room")["status"] == "playing"
+	}, 3*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var guestSeatID string
+	srv.RoomManager.WithRoom(roomID, func(r *rooms.Room) {
+		guestSeatID = r.Seats[1].ID
+		deadline := time.Now().UnixMilli() + 250
+		r.Game.Players[0].Hand = []uno.Card{{ID: "h1", Color: "red", Value: "1"}}
+		r.Game.Players[0].UnoVulnerable = true
+		r.Game.Players[0].UnoDeadlineAt = &deadline
+		r.Game.Players[2].Hand = []uno.Card{{ID: "p3c", Color: "blue", Value: "2"}}
+		r.Game.Players[2].UnoVulnerable = true
+		r.Game.Players[2].UnoDeadlineAt = &deadline
+	})
+	_ = host.send("say_uno", nil)
+	_, err = guest.waitFor(func(m map[string]any) bool {
+		if m["type"] != "room_state" {
+			return false
+		}
+		players, _ := mapField(m, "room", "game")["players"].([]any)
+		if len(players) < 3 {
+			return false
+		}
+		p0, _ := players[0].(map[string]any)
+		return p0["saidUno"] == true
+	}, 3*time.Second)
+	if err != nil {
+		t.Fatalf("expected say_uno update: %v", err)
+	}
+
+	// Verify p3's UNO timer was preserved when host shouted UNO and penalizes p3 automatically
+	_, err = guest.waitFor(func(m map[string]any) bool {
+		return m["type"] == "room_state" && m["soundCue"] == "uno_penalty"
+	}, 3*time.Second)
+	if err != nil {
+		t.Fatalf("expected p3 auto UNO penalty timer to survive host say_uno: %v", err)
+	}
+
+	host.close()
+	time.Sleep(40 * time.Millisecond)
+	srv.RoomManager.EvictDisconnectedSeatForTest(roomID, hostToken)
+
+	stateAfterEvict, err := guest.waitFor(func(m map[string]any) bool {
+		return m["type"] == "room_state" && mapField(m, "room")["hostId"] == guestSeatID
+	}, 3*time.Second)
+	if err != nil {
+		t.Fatalf("expected HostID transfer on eviction: %v", err)
+	}
+	if mapField(stateAfterEvict, "room")["hostId"] != guestSeatID {
+		t.Fatalf("expected hostId %s, got %v", guestSeatID, mapField(stateAfterEvict, "room")["hostId"])
+	}
+}
+
 func dialTestWSWithHello(addr string, helloFields map[string]any) (*testWSClient, map[string]any, error) {
 	conn, err := net.DialTimeout("tcp", addr, 3*time.Second)
 	if err != nil {

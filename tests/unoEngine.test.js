@@ -381,3 +381,71 @@ test('UnoQR generates valid QR matrix with finder patterns and SVG markup', () =
   assert.match(svg, /^<svg[^>]+viewBox=/);
   assert.match(svg, /<path d="M/);
 });
+
+test('Jump-In UNO penalty preserves turn order without hijacking turn', () => {
+  const game = uno.createGame(makePlayers(3), { jumpIn: true });
+  game.discardPile = [{ id: 'top', color: 'green', value: '6' }];
+  game.activeColor = 'green';
+  game.currentIndex = 0; // P1's turn
+  game.players[2].hand = [{ id: 'dup_last', color: 'green', value: '6' }]; // P3 has 1 card, didn't say UNO
+  game.players[2].unoVulnerable = true;
+  game.drawPile = [
+    { id: 'd1', color: 'red', value: '1' },
+    { id: 'd2', color: 'blue', value: '2' },
+    { id: 'd3', color: 'yellow', value: '3' },
+  ];
+
+  const res = uno.jumpInCard(game, 'p3', 'dup_last');
+  assert.equal(res.ok, true);
+  assert.equal(res.penalizedForNoUno, true);
+  assert.equal(game.winnerId, null);
+  assert.equal(game.players[2].hand.length, 3); // 1 unplayed final card + 2 UNO penalty
+  // Turn must remain on P1, not jump to P3/P1 relative shift
+  assert.equal(uno.getCurrentPlayer(game).id, 'p1');
+});
+
+test('Final-card UNO penalty resolves pending draw stack and Wild+4 stack is not flagged as bluff', () => {
+  // 1) Final-card +2 with unpressed UNO resolves pendingDrawCount onto offender instead of leaving it stranded
+  const g1 = uno.createGame(makePlayers(2), { stacking: true });
+  g1.discardPile = [{ id: 'top_d2', color: 'red', value: 'draw2' }];
+  g1.activeColor = 'red';
+  g1.currentIndex = 0;
+  g1.pendingDrawCount = 2;
+  g1.players[0].hand = [{ id: 'last_d2', color: 'red', value: 'draw2' }];
+  g1.players[0].unoVulnerable = true;
+  g1.players[1].hand = [{ id: 'p2_1', color: 'blue', value: '4' }];
+  g1.drawPile = [
+    { id: 'd1', color: 'blue', value: '1' },
+    { id: 'd2', color: 'green', value: '2' },
+    { id: 'd3', color: 'yellow', value: '3' },
+    { id: 'd4', color: 'red', value: '4' },
+    { id: 'd5', color: 'blue', value: '5' },
+    { id: 'd6', color: 'green', value: '6' },
+  ];
+  const r1 = uno.playCard(g1, 'p1', 'last_d2');
+  assert.equal(r1.ok, true);
+  assert.equal(r1.penalizedForNoUno, true);
+  assert.equal(g1.pendingDrawCount, 0);
+  assert.equal(g1.pendingWild4Challenge, null);
+  assert.equal(g1.players[0].hand.length, 5); // 1 kept + 2 UNO penalty + 2 unresolved stack
+
+  // 2) Stacking Wild+4 onto an active +4 stack while holding activeColor is legal (not a bluff)
+  const g2 = uno.createGame(makePlayers(2), { stacking: true, challengeWild4: true });
+  g2.discardPile = [{ id: 'top_w4', color: 'wild', value: 'wild4' }];
+  g2.activeColor = 'red';
+  g2.currentIndex = 0;
+  g2.pendingDrawCount = 4;
+  g2.players[0].hand = [
+    { id: 'my_w4', color: 'wild', value: 'wild4' },
+    { id: 'my_r2', color: 'red', value: '2' },
+  ];
+  g2.players[1].hand = [{ id: 'p2_a', color: 'blue', value: '7' }];
+  const r2 = uno.playCard(g2, 'p1', 'my_w4', 'blue');
+  assert.equal(r2.ok, true);
+  assert.ok(g2.pendingWild4Challenge);
+  assert.equal(g2.pendingWild4Challenge.hadMatchingColor, false);
+
+  const ch = uno.challengeWild4(g2, 'p2');
+  assert.equal(ch.ok, true);
+  assert.equal(ch.wonChallenge, false);
+});

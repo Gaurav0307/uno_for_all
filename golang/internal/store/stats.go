@@ -140,6 +140,9 @@ func ensureColumn(db *sql.DB, table, column, def string) error {
 			return nil
 		}
 	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
 	_, err = db.Exec("ALTER TABLE " + table + " ADD COLUMN " + column + " " + def + ";")
 	return err
 }
@@ -349,10 +352,12 @@ func (s *StatsStore) GetLeaderboard(limit int) []LeaderboardEntry {
 	return entries
 }
 
-// Close closes the underlying database connection.
+// Close closes the underlying database connection safely under lock.
 func (s *StatsStore) Close() error {
 	if s == nil || s.db == nil {
 		return nil
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	return s.db.Close()
 }

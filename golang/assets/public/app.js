@@ -689,15 +689,21 @@
         state.offlineRoom.seats.forEach((s) => { s._countedRound = false; });
         state.offlineRoom.status = 'playing';
         state.offlineGame = uno.createGame(state.offlineRoom.seats, {
-          startingHandSize: 7,
-          stacking: true,
-          challengeWild4: true,
+          ...state.offlineRoom.settings,
           unoGraceMs: 5000,
         });
         emitOfflineState('start');
         break;
       case 'play_card': {
         const res = uno.playCard(game, 'local_me', payload.cardId, payload.chosenColor || null, Date.now(), {
+          swapTargetId: payload.swapTargetId || null,
+        });
+        if (!res.ok) return showToast(res.error, 'error');
+        emitOfflineState(res.penalizedForNoUno ? 'uno_penalty' : 'play');
+        break;
+      }
+      case 'jump_in': {
+        const res = uno.jumpInCard(game, 'local_me', payload.cardId, Date.now(), {
           swapTargetId: payload.swapTargetId || null,
         });
         if (!res.ok) return showToast(res.error, 'error');

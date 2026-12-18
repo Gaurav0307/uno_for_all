@@ -438,11 +438,16 @@ func CreateGame(playerInfos []PlayerInfo, opts CreateOptions, nowMs int64) *Game
 			break
 		}
 	}
-	if startIndex == -1 {
+	if startIndex == -1 && len(deck) > 0 {
 		startIndex = len(deck) - 1
 	}
-	firstCard := deck[startIndex]
-	deck = append(deck[:startIndex], deck[startIndex+1:]...)
+	var firstCard Card
+	if startIndex >= 0 {
+		firstCard = deck[startIndex]
+		deck = append(deck[:startIndex], deck[startIndex+1:]...)
+	} else {
+		firstCard = Card{ID: "c_open", Color: Colors[0], Value: "0"}
+	}
 
 	activeColor := firstCard.Color
 	if activeColor == "wild" {
@@ -655,9 +660,26 @@ func PlayCard(g *Game, playerID, cardID, chosenColor string, nowMs int64, opts P
 	// Playing final card while UNO-vulnerable triggers +2 penalty instead of winning.
 	if len(current.Hand) == 1 && current.UnoVulnerable && !current.SaidUno {
 		penRes := ApplyUnoPenalty(g, current.ID, "", nowMs)
+		extraStackCount := 0
+		if g.PendingDrawCount > 0 {
+			stackDrawn := drawFromPile(g, g.PendingDrawCount)
+			current.Hand = append(current.Hand, stackDrawn...)
+			if len(current.Hand) > current.MaxHandSize {
+				current.MaxHandSize = len(current.Hand)
+			}
+			extraStackCount = len(stackDrawn)
+		}
+		g.PendingDrawCount = 0
+		g.PendingWild4Challenge = nil
 		g.DrawnCardID = nil
-		g.CurrentIndex = nextIndex(g, 1)
-		g.TurnNumber++
+		if !opts.JumpedIn {
+			g.CurrentIndex = nextIndex(g, 1)
+			g.TurnNumber++
+		}
+		msgText := penRes.Text
+		if extraStackCount > 0 {
+			msgText = fmt.Sprintf("%s (+%d unresolved stack)", penRes.Text, extraStackCount)
+		}
 		return PlayResult{
 			OK:                true,
 			PenalizedForNoUno: true,
@@ -665,17 +687,20 @@ func PlayCard(g *Game, playerID, cardID, chosenColor string, nowMs int64, opts P
 				Type:       "uno_penalty",
 				PlayerID:   current.ID,
 				PlayerName: current.Name,
-				Text:       penRes.Text,
+				Text:       msgText,
 			}},
 		}
 	}
 
+	wasStacked := g.PendingDrawCount > 0
 	prevActiveColor := g.ActiveColor
 	hadMatchingColor := false
-	for _, c := range current.Hand {
-		if c.ID != card.ID && c.Color == prevActiveColor {
-			hadMatchingColor = true
-			break
+	if !wasStacked {
+		for _, c := range current.Hand {
+			if c.ID != card.ID && c.Color == prevActiveColor {
+				hadMatchingColor = true
+				break
+			}
 		}
 	}
 
@@ -931,9 +956,14 @@ func JumpInCard(g *Game, playerID, cardID string, nowMs int64, opts PlayOptions)
 	if idx == -1 {
 		return PlayResult{OK: false, Error: "Player not found."}
 	}
+	prevIndex := g.CurrentIndex
 	g.CurrentIndex = idx
 	opts.JumpedIn = true
-	return PlayCard(g, playerID, cardID, "", nowMs, opts)
+	res := PlayCard(g, playerID, cardID, "", nowMs, opts)
+	if res.PenalizedForNoUno {
+		g.CurrentIndex = prevIndex
+	}
+	return res
 }
 
 // ChallengeWild4 resolves a Wild +4 challenge by the targeted next player.

@@ -193,6 +193,15 @@ func (c *Client) readLoop() {
 			return
 		}
 
+		if opcode >= 0x8 && (!fin || payloadLen > 125) {
+			c.Close(1002, "Invalid control frame")
+			return
+		}
+		if !masked {
+			c.Close(1002, "Client frames must be masked")
+			return
+		}
+
 		if masked {
 			if _, err := io.ReadFull(c.reader, maskKey[:]); err != nil {
 				return
@@ -205,6 +214,15 @@ func (c *Client) readLoop() {
 				return
 			}
 		}
+		if opcode >= 0x8 && (!fin || payloadLen > 125) {
+			c.Close(1002, "Invalid control frame")
+			return
+		}
+		if !masked {
+			c.Close(1002, "Client frames must be masked")
+			return
+		}
+
 		if masked {
 			for i := range payload {
 				payload[i] ^= maskKey[i%4]
@@ -385,8 +403,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	client.isAlive.Store(true)
 
+	if s.cfg.OnConnection != nil {
+		s.cfg.OnConnection(client, r.URL)
+	}
+
 	s.mu.Lock()
-	// Re-check capacity after hijack race.
 	if len(s.clients) >= s.cfg.MaxClients || s.ipCounts[clientIP] >= s.cfg.MaxPerIP {
 		s.mu.Unlock()
 		_ = conn.Close()
@@ -407,10 +428,6 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		s.mu.Unlock()
-	}
-
-	if s.cfg.OnConnection != nil {
-		s.cfg.OnConnection(client, r.URL)
 	}
 
 	go client.readLoop()

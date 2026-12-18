@@ -27,7 +27,14 @@ function createUnoServer(options = {}) {
   });
 
   const httpServer = http.createServer((req, res) => {
-    const reqUrl = new URL(req.url || '/', 'http://localhost');
+    let reqUrl;
+    try {
+      reqUrl = new URL(req.url || '/', 'http://localhost');
+    } catch {
+      res.writeHead(400);
+      res.end('Bad Request');
+      return;
+    }
 
     if (reqUrl.pathname === '/api/health') {
       const roomsByMode = { friends: 0, bots: 0, random: 0 };

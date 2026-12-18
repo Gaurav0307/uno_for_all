@@ -341,6 +341,9 @@ func (m *Manager) EvictDisconnectedSeatForTest(roomID, token string) {
 func (m *Manager) ReapIdleRooms(nowMs int64) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.closed {
+		return
+	}
 
 	for roomID, room := range m.rooms {
 		anyConnected := false
@@ -446,7 +449,11 @@ func (m *Manager) getOrCreateSessionLocked(client *ws.Client, token, name, avata
 	now := time.Now().UnixMilli()
 	session, exists := m.sessions[resolved]
 	if !exists {
-		fallback := "Player-" + strings.ToUpper(resolved[:4])
+		prefix := resolved
+		if len(prefix) > 4 {
+			prefix = prefix[:4]
+		}
+		fallback := "Player-" + strings.ToUpper(prefix)
 		av := "🦊"
 		if validAvatar(avatar) {
 			av = avatar
@@ -593,6 +600,9 @@ func (m *Manager) handleDisconnect(client *ws.Client) {
 				m.broadcastRoomStateLocked(room, nil, false)
 			} else if seat := findSeatByToken(room, token); seat != nil {
 				seat.Connected = false
+				if room.rematchVotes != nil {
+					delete(room.rematchVotes, seat.ID)
+				}
 				m.broadcastRoomStateLocked(room, nil, false)
 				if seat.disconnectTimer != nil {
 					seat.disconnectTimer.Stop()
@@ -638,18 +648,33 @@ func (m *Manager) evictDisconnectedSeat(roomID, token string, expectedGen uint64
 				break
 			}
 		}
+		if room.HostID == seat.ID {
+			for _, s := range room.Seats {
+				if !s.IsBot && s.ID != seat.ID {
+					room.HostID = s.ID
+					m.addSystemChatLocked(room, s.Name+" is now the room host.")
+					break
+				}
+			}
+		}
 		m.addSystemChatLocked(room, seat.Name+" took over for disconnected player.")
 		m.broadcastRoomStateLocked(room, nil, false)
-		m.scheduleNextAutomationLocked(room)
+		if cur := uno.GetCurrentPlayer(room.Game); cur != nil && cur.ID == seat.ID {
+			m.scheduleNextAutomationLocked(room)
+		}
 		return
 	}
 	m.removeSeatFromRoomLocked(room, seat.ID)
+	if _, stillExists := m.rooms[room.ID]; stillExists {
+		m.broadcastRoomStateLocked(room, nil, false)
+	}
 	if session, ok := m.sessions[token]; ok && session.RoomID == roomID {
 		session.RoomID = ""
 	}
+	m.broadcastPublicRoomsLocked()
 }
 
-func (m *Manager) reclaimFormerBotSeatLocked(room *Room, session *Session) *Seat {
+func (m *Manager) reclaimFormerBotSeatLocked(room *Room, session *Session, deferChat bool) *Seat {
 	if room == nil || session == nil || session.Token == "" {
 		return nil
 	}
@@ -688,8 +713,70 @@ func (m *Manager) reclaimFormerBotSeatLocked(room *Room, session *Session) *Seat
 		}
 	}
 	session.RoomID = room.ID
-	m.addSystemChatLocked(room, "🔄 "+botSeat.Name+" reconnected and reclaimed their seat!")
+	if !deferChat {
+		m.addSystemChatLocked(room, "🔄 "+botSeat.Name+" reconnected and reclaimed their seat!")
+	}
 	return botSeat
+}
+
+func (m *Manager) syncSessionRoomAfterAuthLocked(session *Session) (*Room, string) {
+	if session.RoomID == "" {
+		return nil, ""
+	}
+	room, ok := m.rooms[session.RoomID]
+	if !ok {
+		session.RoomID = ""
+		return nil, ""
+	}
+	seat := findSeatByToken(room, session.Token)
+	reclaimedName := ""
+	if seat == nil {
+		seat = m.reclaimFormerBotSeatLocked(room, session, true)
+		if seat != nil {
+			reclaimedName = seat.Name
+		}
+	}
+	if seat != nil {
+		seat.Connected = true
+		seat.Name = session.Name
+		seat.Avatar = session.Avatar
+		if seat.disconnectTimer != nil {
+			seat.disconnectTimer.Stop()
+			seat.disconnectTimer = nil
+			seat.disconnectGen++
+		}
+		if room.Game != nil {
+			for _, gp := range room.Game.Players {
+				if gp.ID == seat.ID {
+					gp.Name = seat.Name
+					gp.Avatar = seat.Avatar
+					break
+				}
+			}
+		}
+	} else if specIdx := findSpectatorIdx(room, session.Token); specIdx != -1 {
+		room.Spectators[specIdx].Connected = true
+		room.Spectators[specIdx].Name = session.Name
+		room.Spectators[specIdx].Avatar = session.Avatar
+	} else {
+		session.RoomID = ""
+	}
+	return room, reclaimedName
+}
+
+func (m *Manager) sendReconnectedRoomStateLocked(session *Session, room *Room, reclaimedName string) {
+	if room == nil || session.RoomID == "" {
+		return
+	}
+	if seat := findSeatByToken(room, session.Token); seat != nil {
+		m.sendRoomStateToSessionLocked(session, room, seat.ID, false, nil, true)
+	} else if idx := findSpectatorIdx(room, session.Token); idx != -1 {
+		m.sendRoomStateToSessionLocked(session, room, room.Spectators[idx].ID, true, nil, true)
+	}
+	if reclaimedName != "" {
+		m.addSystemChatLocked(room, "🔄 "+reclaimedName+" reconnected and reclaimed their seat!")
+	}
+	m.broadcastRoomStateLocked(room, nil, false)
 }
 
 func (m *Manager) handleMessage(client *ws.Client, msg *incomingMessage) {
@@ -705,43 +792,7 @@ func (m *Manager) handleMessage(client *ws.Client, msg *incomingMessage) {
 
 	if msg.Type == "hello" {
 		session := m.getOrCreateSessionLocked(client, msg.Token, msg.Name, msg.Avatar)
-		var room *Room
-		if session.RoomID != "" {
-			room = m.rooms[session.RoomID]
-		}
-		if room != nil {
-			seat := findSeatByToken(room, session.Token)
-			if seat == nil {
-				seat = m.reclaimFormerBotSeatLocked(room, session)
-			}
-			if seat != nil {
-				seat.Connected = true
-				seat.Name = session.Name
-				seat.Avatar = session.Avatar
-				if seat.disconnectTimer != nil {
-					seat.disconnectTimer.Stop()
-					seat.disconnectTimer = nil
-					seat.disconnectGen++
-				}
-				if room.Game != nil {
-					for _, gp := range room.Game.Players {
-						if gp.ID == seat.ID {
-							gp.Name = seat.Name
-							gp.Avatar = seat.Avatar
-							break
-						}
-					}
-				}
-			} else if specIdx := findSpectatorIdx(room, session.Token); specIdx != -1 {
-				room.Spectators[specIdx].Connected = true
-				room.Spectators[specIdx].Name = session.Name
-				room.Spectators[specIdx].Avatar = session.Avatar
-			} else {
-				session.RoomID = ""
-			}
-		} else {
-			session.RoomID = ""
-		}
+		room, reclaimedName := m.syncSessionRoomAfterAuthLocked(session)
 
 		var myStats *store.PlayerStats
 		if m.statsStore != nil {
@@ -755,14 +806,7 @@ func (m *Manager) handleMessage(client *ws.Client, msg *incomingMessage) {
 			"publicRooms": m.getPublicRoomSummariesLocked(),
 		})
 
-		if room != nil && session.RoomID != "" {
-			if seat := findSeatByToken(room, session.Token); seat != nil {
-				m.sendRoomStateToSessionLocked(session, room, seat.ID, false, nil, true)
-			} else if idx := findSpectatorIdx(room, session.Token); idx != -1 {
-				m.sendRoomStateToSessionLocked(session, room, room.Spectators[idx].ID, true, nil, true)
-			}
-			m.broadcastRoomStateLocked(room, nil, false)
-		}
+		m.sendReconnectedRoomStateLocked(session, room, reclaimedName)
 		return
 	}
 
@@ -824,6 +868,7 @@ func (m *Manager) handleMessage(client *ws.Client, msg *incomingMessage) {
 			session.WS = nil
 		}
 		nextSession := m.getOrCreateSessionLocked(client, nextToken, nextName, nextAvatar)
+		room, reclaimedName := m.syncSessionRoomAfterAuthLocked(nextSession)
 		var myStats *store.PlayerStats
 		if m.statsStore != nil {
 			myStats = m.statsStore.GetPlayerStats(nextSession.Token)
@@ -836,6 +881,7 @@ func (m *Manager) handleMessage(client *ws.Client, msg *incomingMessage) {
 			"publicRooms": m.getPublicRoomSummariesLocked(),
 			"restored":    existing != nil,
 		})
+		m.sendReconnectedRoomStateLocked(nextSession, room, reclaimedName)
 
 	case "get_leaderboard":
 		entries := make([]store.LeaderboardEntry, 0)
@@ -916,10 +962,15 @@ func (m *Manager) handleMessage(client *ws.Client, msg *incomingMessage) {
 		room.LastActivityAt = time.Now().UnixMilli()
 
 		existingSeat := findSeatByToken(room, session.Token)
+		reclaimedFromBot := false
 		if existingSeat == nil {
-			existingSeat = m.reclaimFormerBotSeatLocked(room, session)
+			existingSeat = m.reclaimFormerBotSeatLocked(room, session, true)
+			reclaimedFromBot = existingSeat != nil
 		}
 		if existingSeat != nil {
+			if session.RoomID != "" && session.RoomID != room.ID {
+				m.leaveCurrentRoomLocked(session)
+			}
 			existingSeat.Connected = true
 			existingSeat.Name = session.Name
 			existingSeat.Avatar = session.Avatar
@@ -928,14 +979,31 @@ func (m *Manager) handleMessage(client *ws.Client, msg *incomingMessage) {
 				existingSeat.disconnectTimer = nil
 				existingSeat.disconnectGen++
 			}
+			if room.Game != nil {
+				for _, gp := range room.Game.Players {
+					if gp.ID == existingSeat.ID {
+						gp.Name = session.Name
+						gp.Avatar = session.Avatar
+						break
+					}
+				}
+			}
 			session.RoomID = room.ID
 			m.sendRoomStateToSessionLocked(session, room, existingSeat.ID, false, nil, true)
+			if reclaimedFromBot {
+				m.addSystemChatLocked(room, "🔄 "+existingSeat.Name+" reconnected and reclaimed their seat!")
+			}
 			m.broadcastRoomStateLocked(room, nil, false)
 			return
 		}
 
 		if idx := findSpectatorIdx(room, session.Token); idx != -1 {
+			if session.RoomID != "" && session.RoomID != room.ID {
+				m.leaveCurrentRoomLocked(session)
+			}
 			room.Spectators[idx].Connected = true
+			room.Spectators[idx].Name = session.Name
+			room.Spectators[idx].Avatar = session.Avatar
 			session.RoomID = room.ID
 			m.sendRoomStateToSessionLocked(session, room, room.Spectators[idx].ID, true, nil, true)
 			m.broadcastRoomStateLocked(room, nil, false)
@@ -984,7 +1052,7 @@ func (m *Manager) handleMessage(client *ws.Client, msg *incomingMessage) {
 		if room.Status == "playing" && room.Game != nil {
 			var botSeat *Seat
 			for _, s := range room.Seats {
-				if s.IsBot && s.Token == "" && strings.HasSuffix(s.Name, " (Bot)") {
+				if s.IsBot && (s.FormerToken != "" || (s.Token == "" && strings.HasSuffix(s.Name, " (Bot)"))) {
 					botSeat = s
 					break
 				}
@@ -1005,6 +1073,7 @@ func (m *Manager) handleMessage(client *ws.Client, msg *incomingMessage) {
 			oldName := botSeat.Name
 			botSeat.IsBot = false
 			botSeat.Token = session.Token
+			botSeat.FormerToken = ""
 			botSeat.Name = session.Name
 			botSeat.Avatar = session.Avatar
 			botSeat.Connected = true
@@ -1067,6 +1136,10 @@ func (m *Manager) handleMessage(client *ws.Client, msg *incomingMessage) {
 		m.sendLocked(session, map[string]any{"type": "matchmaking_status", "inQueue": false})
 
 	case "fill_matchmaking_with_bots":
+		if len(m.rooms) >= maxRooms {
+			m.sendLocked(session, map[string]any{"type": "error", "message": "Server room limit reached. Please try again shortly."})
+			return
+		}
 		idx := -1
 		for i, q := range m.matchQueue {
 			if q.token == session.Token {
@@ -1222,20 +1295,26 @@ func (m *Manager) handleMessage(client *ws.Client, msg *incomingMessage) {
 			if room.rematchVotes == nil {
 				room.rematchVotes = make(map[string]struct{})
 			}
-			room.rematchVotes[seat.ID] = struct{}{}
+			_, alreadyVoted := room.rematchVotes[seat.ID]
+			if !alreadyVoted {
+				room.rematchVotes[seat.ID] = struct{}{}
+			}
 			connectedHumans := 0
-			allReady := true
+			readyCount := 0
 			for _, s := range room.Seats {
 				if !s.IsBot && s.Connected {
 					connectedHumans++
-					if _, voted := room.rematchVotes[s.ID]; !voted {
-						allReady = false
+					if _, voted := room.rematchVotes[s.ID]; voted {
+						readyCount++
 					}
 				}
 			}
-			if connectedHumans == 0 || !allReady {
-				m.addSystemChatLocked(room, fmt.Sprintf("🔄 %s wants a rematch (%d/%d ready).", seat.Name, len(room.rematchVotes), connectedHumans))
-				m.broadcastRoomStateLocked(room, nil, false)
+			allReady := connectedHumans > 0 && readyCount == connectedHumans
+			if !allReady {
+				if !alreadyVoted {
+					m.addSystemChatLocked(room, fmt.Sprintf("🔄 %s wants a rematch (%d/%d ready).", seat.Name, readyCount, connectedHumans))
+					m.broadcastRoomStateLocked(room, nil, false)
+				}
 				return
 			}
 		} else {
@@ -1342,7 +1421,7 @@ func (m *Manager) handleMessage(client *ws.Client, msg *incomingMessage) {
 			return
 		}
 		m.addSystemChatLocked(room, seat.Name+" shouted UNO!")
-		m.clearUnoTimersLocked(room)
+		m.syncUnoTimersLocked(room)
 		m.broadcastRoomStateLocked(room, strPtr("uno"), false)
 
 	case "catch_uno":
@@ -1362,7 +1441,7 @@ func (m *Manager) handleMessage(client *ws.Client, msg *incomingMessage) {
 			m.statsStore.RecordUnoCatch(session.Token)
 		}
 		m.addSystemChatLocked(room, res.Text)
-		m.clearUnoTimersLocked(room)
+		m.syncUnoTimersLocked(room)
 		m.broadcastRoomStateLocked(room, strPtr("uno_penalty"), false)
 
 	case "send_chat":
@@ -1547,6 +1626,9 @@ func (m *Manager) removeSeatFromRoomLocked(room *Room, seatID string) {
 	}
 	removed := room.Seats[idx]
 	room.Seats = append(room.Seats[:idx], room.Seats[idx+1:]...)
+	if room.rematchVotes != nil {
+		delete(room.rematchVotes, seatID)
+	}
 	if removed.disconnectTimer != nil {
 		removed.disconnectTimer.Stop()
 		removed.disconnectTimer = nil
@@ -1599,6 +1681,9 @@ func (m *Manager) leaveCurrentRoomLocked(session *Session) {
 	if seat == nil {
 		return
 	}
+	if room.rematchVotes != nil {
+		delete(room.rematchVotes, seat.ID)
+	}
 
 	if room.Status == "playing" && room.Game != nil {
 		var remainingHumans []*Seat
@@ -1625,10 +1710,13 @@ func (m *Manager) leaveCurrentRoomLocked(session *Session) {
 		}
 		if room.HostID == seat.ID {
 			room.HostID = remainingHumans[0].ID
+			m.addSystemChatLocked(room, remainingHumans[0].Name+" is now the room host.")
 		}
 		m.addSystemChatLocked(room, seat.Name+" took over the seat.")
 		m.broadcastRoomStateLocked(room, nil, false)
-		m.scheduleNextAutomationLocked(room)
+		if cur := uno.GetCurrentPlayer(room.Game); cur != nil && cur.ID == seat.ID {
+			m.scheduleNextAutomationLocked(room)
+		}
 	} else {
 		m.removeSeatFromRoomLocked(room, seat.ID)
 		if _, stillExists := m.rooms[room.ID]; stillExists {
@@ -1648,6 +1736,14 @@ func (m *Manager) destroyRoomLocked(roomID string) {
 			seat.disconnectTimer.Stop()
 			seat.disconnectTimer = nil
 			seat.disconnectGen++
+		}
+		for _, t := range []string{seat.Token, seat.FormerToken} {
+			if t == "" {
+				continue
+			}
+			if s, ok := m.sessions[t]; ok && s.RoomID == roomID {
+				s.RoomID = ""
+			}
 		}
 	}
 	for _, sp := range room.Spectators {
@@ -2046,6 +2142,9 @@ func (m *Manager) tryMatchmakingLocked() {
 }
 
 func (m *Manager) launchMatchedRoomLocked(entries []queueEntry) {
+	if len(m.rooms) >= maxRooms {
+		return
+	}
 	var sessions []*Session
 	for _, e := range entries {
 		if s, ok := m.sessions[e.token]; ok && s.Connected {
