@@ -27,7 +27,7 @@ const (
 
 var (
 	botNames   = []string{"NovaBot", "PixelBot", "EchoBot", "BlazeBot", "VortexBot", "ZenBot"}
-	botAvatars = []string{"🤖", "🦾", "👾", "🛸"}
+	botAvatars = []string{"🤖", "🦾", "👾", "🛸", "🧠"}
 	allowedEmojis = map[string]struct{}{
 		"🔥": {}, "😂": {}, "😱": {}, "👏": {}, "💀": {}, "⚡": {}, "❤️": {}, "😎": {},
 	}
@@ -933,7 +933,7 @@ func (m *Manager) handleMessage(client *ws.Client, msg *incomingMessage) {
 		if botCount == 0 {
 			botCount = 3
 		}
-		botCount = clampInt(botCount, 1, 3)
+		botCount = clampInt(botCount, 1, 5)
 		diff := normalizeBotDifficulty(msg.Difficulty)
 
 		raw := RawSettings{}
@@ -1154,7 +1154,7 @@ func (m *Manager) handleMessage(client *ws.Client, msg *incomingMessage) {
 		m.removeFromQueueLocked(session.Token)
 		targetCount := 4
 		if pref != "any" {
-			if n, err := strconv.Atoi(pref); err == nil && n >= 2 && n <= 4 {
+			if n, err := strconv.Atoi(pref); err == nil && n >= 2 && n <= 6 {
 				targetCount = n
 			}
 		}
@@ -1225,8 +1225,8 @@ func (m *Manager) handleMessage(client *ws.Client, msg *incomingMessage) {
 				if mp < len(room.Seats) {
 					mp = len(room.Seats)
 				}
-				if mp > 4 {
-					mp = 4
+				if mp > 6 {
+					mp = 6
 				}
 				room.Settings.MaxPlayers = mp
 			}
@@ -1529,7 +1529,7 @@ func (m *Manager) createRoomLocked(hostSession *Session, raw *RawSettings, mode 
 			if mp == 0 {
 				mp = 4
 			}
-			settings.MaxPlayers = clampInt(mp, 2, 4)
+			settings.MaxPlayers = clampInt(mp, 2, 6)
 		}
 		if raw.StartingHandSize != nil {
 			hs := *raw.StartingHandSize
@@ -2116,7 +2116,7 @@ func (m *Manager) tryMatchmakingLocked() {
 	}
 	m.matchQueue = filtered
 
-	for _, size := range []int{4, 3, 2} {
+	for _, size := range []int{6, 5, 4, 3, 2} {
 		sizeStr := strconv.Itoa(size)
 		var candidates []queueEntry
 		var exactOnly []queueEntry
@@ -2370,14 +2370,14 @@ func parsePreferredSize(raw json.RawMessage) string {
 	}
 	var asInt int
 	if err := json.Unmarshal(raw, &asInt); err == nil {
-		if asInt >= 2 && asInt <= 4 {
+		if asInt >= 2 && asInt <= 6 {
 			return strconv.Itoa(asInt)
 		}
 	}
 	var asStr string
 	if err := json.Unmarshal(raw, &asStr); err == nil {
 		switch asStr {
-		case "2", "3", "4":
+		case "2", "3", "4", "5", "6":
 			return asStr
 		}
 	}

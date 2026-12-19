@@ -362,6 +362,12 @@
   function syncProfileUI() {
     $('input-player-name').value = state.profile.name;
     $('btn-cycle-avatar').textContent = state.profile.avatar;
+    const choices = $('avatar-choices');
+    if (choices) {
+      choices.querySelectorAll('button[data-avatar]').forEach((btn) => {
+        btn.classList.toggle('selected', btn.dataset.avatar === state.profile.avatar);
+      });
+    }
   }
 
   function saveProfile() {
@@ -521,8 +527,8 @@
     clearOfflineTimers();
     state.offlineMode = true;
     const rules = customSettings || getBotCustomSettings();
-    const botNames = ['NovaBot', 'PixelBot', 'EchoBot'];
-    const botAvatars = ['🤖', '🦾', '👾'];
+    const botNames = ['NovaBot', 'PixelBot', 'EchoBot', 'BlazeBot', 'VortexBot'];
+    const botAvatars = ['🤖', '🦾', '👾', '🛸', '🧠'];
     const seats = [
       {
         id: 'local_me',
@@ -774,7 +780,7 @@
     modal.hidden = false;
     $('matchmaking-desc').textContent =
       preferredSize === 'any'
-        ? 'Looking for 2–4 players online...'
+        ? 'Looking for 2–6 players online...'
         : `Looking for a ${preferredSize}-player table...`;
     state.matchmakingStart = Date.now();
     $('matchmaking-elapsed').textContent = '0s';
@@ -1501,9 +1507,15 @@
       sideMap = ['top'];
     } else if (orderedOpponents.length === 2) {
       sideMap = ['left', 'right'];
-    } else {
+    } else if (orderedOpponents.length === 3) {
       sideMap = ['left', 'top', 'right'];
+    } else if (orderedOpponents.length === 4) {
+      sideMap = ['left', 'top', 'top', 'right'];
+    } else {
+      sideMap = ['left', 'top', 'top', 'top', 'right'];
     }
+    const topCount = sideMap.filter((s) => s === 'top').length;
+    slotEls.top.dataset.oppCount = String(topCount);
 
     orderedOpponents.forEach((opp, idx) => {
       const targetSlot = slotEls[sideMap[idx] || 'top'];
@@ -1558,10 +1570,18 @@
       const compactMobile = window.innerWidth < 640;
       const maxShown = compactMobile
         ? sideMap[idx] === 'top'
-          ? 7
+          ? topCount >= 3
+            ? 3
+            : topCount === 2
+            ? 4
+            : 7
           : 4
         : sideMap[idx] === 'top'
-        ? 10
+        ? topCount >= 3
+          ? 5
+          : topCount === 2
+          ? 7
+          : 10
         : 7;
       const shownBacks = Math.min(opp.cardCount, maxShown);
       const midBack = (shownBacks - 1) / 2;

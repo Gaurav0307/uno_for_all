@@ -449,3 +449,39 @@ test('Final-card UNO penalty resolves pending draw stack and Wild+4 stack is not
   assert.equal(ch.ok, true);
   assert.equal(ch.wonChallenge, false);
 });
+
+test('6-player game deals hands cleanly, reverses clockwise to p6, and rotates all 6 hands on 0', () => {
+  const game = uno.createGame(makePlayers(6), { startingHandSize: 10, sevenZero: true });
+  assert.equal(game.players.length, 6);
+  for (const p of game.players) {
+    assert.equal(p.hand.length, 10);
+  }
+  const totalCards =
+    game.drawPile.length +
+    game.discardPile.length +
+    game.players.reduce((s, p) => s + p.hand.length, 0);
+  assert.equal(totalCards, 108);
+
+  game.discardPile = [{ id: 'top', color: 'blue', value: '3' }];
+  game.activeColor = 'blue';
+  game.currentIndex = 0;
+  game.players[0].hand = [
+    { id: 'rev6', color: 'blue', value: 'reverse' },
+    { id: 'z6', color: 'blue', value: '0' },
+    { id: 'extra_1', color: 'green', value: '9' },
+  ];
+  for (let i = 1; i < 6; i++) {
+    game.players[i].hand = [{ id: `keep_${i + 1}`, color: 'red', value: String(i) }];
+  }
+  const revRes = uno.playCard(game, 'p1', 'rev6');
+  assert.equal(revRes.ok, true);
+  assert.equal(game.direction, -1);
+  assert.equal(uno.getCurrentPlayer(game).id, 'p6');
+
+  // Jump turn back to p1 to play 0 and rotate all 6 hands in reverse direction (-1)
+  game.currentIndex = 0;
+  const zeroRes = uno.playCard(game, 'p1', 'z6');
+  assert.equal(zeroRes.ok, true);
+  assert.equal(game.players[0].hand[0].id, 'keep_2');
+  assert.equal(game.players[5].hand[0].id, 'extra_1');
+});

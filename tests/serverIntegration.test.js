@@ -796,3 +796,50 @@ test('Malformed URLs, oversized WS fragments, short tokens, host eviction takeov
     await srv.close();
   }
 });
+
+test('Supports 6-player bot games, 6-seat custom rooms, and 6-player matchmaking queues', async () => {
+  const srv = createUnoServer({ dbPath: ':memory:' });
+  await new Promise((r) => srv.httpServer.listen(0, '127.0.0.1', r));
+  const { port } = srv.httpServer.address();
+
+  const solo = await connectClient(port, 'SixSolo');
+  const host = await connectClient(port, 'SixHost');
+  const queueClient = await connectClient(port, 'SixQueue');
+
+  try {
+    // 1. Play vs 5 Robots (6 players total)
+    solo.send('create_bot_game', { botCount: 5, difficulty: 'smart' });
+    const botState = await solo.waitFor(
+      (m) => m.type === 'room_state' && m.room.status === 'playing' && m.room.seats.length === 6
+    );
+    assert.equal(botState.room.settings.maxPlayers, 6);
+    assert.equal(botState.room.game.players.length, 6);
+    const botNames = botState.room.seats.filter((s) => s.isBot).map((s) => s.name);
+    assert.equal(new Set(botNames).size, 5);
+
+    // 2. Friend room up to 6 players
+    host.send('create_room', { settings: { maxPlayers: 6, isPublic: false } });
+    const created = await host.waitFor((m) => m.type === 'room_state');
+    assert.equal(created.room.settings.maxPlayers, 6);
+    for (let i = 0; i < 5; i++) {
+      host.send('add_bot', { difficulty: 'smart' });
+    }
+    const fullRoom = await host.waitFor((m) => m.type === 'room_state' && m.room.seats.length === 6);
+    assert.equal(fullRoom.room.seats.length, 6);
+
+    // 3. Matchmaking with preferredSize 6 + fill with bots
+    queueClient.send('join_matchmaking', { preferredSize: 6 });
+    const mm = await queueClient.waitFor((m) => m.type === 'matchmaking_status' && m.inQueue);
+    assert.equal(mm.preferredSize, 6);
+    queueClient.send('fill_matchmaking_with_bots');
+    const filled = await queueClient.waitFor(
+      (m) => m.type === 'room_state' && m.room.status === 'playing' && m.room.seats.length === 6
+    );
+    assert.equal(filled.room.game.players.length, 6);
+  } finally {
+    solo.close();
+    host.close();
+    queueClient.close();
+    await srv.close();
+  }
+});

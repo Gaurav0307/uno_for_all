@@ -416,19 +416,31 @@ select:focus {
   border-radius: 14px;
   padding: 8px;
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(6, 1fr);
   gap: 6px;
+  max-width: calc(100vw - 32px);
   box-shadow: var(--shadow-lg);
 }
 
 .avatar-choices button {
-  width: 44px;
-  height: 44px;
-  border: none;
+  width: 42px;
+  height: 42px;
+  border: 2px solid transparent;
   border-radius: 10px;
   background: rgba(255, 255, 255, 0.08);
-  font-size: 1.35rem;
+  font-size: 1.32rem;
   cursor: pointer;
+  transition: transform 0.12s ease, background 0.12s ease, border-color 0.12s ease;
+}
+
+.avatar-choices button:hover {
+  background: rgba(255, 255, 255, 0.16);
+  transform: scale(1.06);
+}
+
+.avatar-choices button.selected {
+  border-color: var(--uno-yellow);
+  background: rgba(250, 204, 21, 0.22);
 }
 
 .profile-fields {
@@ -1136,6 +1148,16 @@ body.cardback-neon .seat-card-back::before {
   flex-direction: column;
   align-items: center;
   gap: 5px;
+  min-width: 0;
+}
+
+.opponent-slot {
+  display: flex;
+  align-items: stretch;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
 }
 
 .seat-left {
@@ -1188,6 +1210,49 @@ body.cardback-neon .seat-card-back::before {
 
 .seat-top .opponent-card {
   min-width: 175px;
+}
+
+.seat-top .opponent-slot[data-opp-count="2"] .opponent-card {
+  min-width: 0;
+  flex: 1 1 0;
+  max-width: 185px;
+}
+
+.seat-top .opponent-slot[data-opp-count="3"] .opponent-card {
+  min-width: 0;
+  flex: 1 1 0;
+  max-width: 165px;
+  padding: 4px 5px;
+  gap: 3px;
+}
+
+.seat-top .opponent-slot[data-opp-count="3"] .opponent-head {
+  gap: 4px;
+}
+
+.seat-top .opponent-slot[data-opp-count="3"] .opponent-avatar {
+  width: 22px;
+  height: 22px;
+  font-size: 0.85rem;
+}
+
+.seat-top .opponent-slot[data-opp-count="3"] .opponent-name {
+  font-size: 0.68rem;
+}
+
+.seat-top .opponent-slot[data-opp-count="3"] .opponent-name .tag.bot {
+  display: none;
+}
+
+.seat-top .opponent-slot[data-opp-count="3"] .seat-card-back {
+  width: 15px;
+  height: 22px;
+  margin-left: -8px;
+}
+
+.seat-top .opponent-slot[data-opp-count="3"] .seat-card-back::before {
+  width: 9px;
+  height: 14px;
 }
 
 .seat-left .opponent-card,
@@ -2165,6 +2230,8 @@ body.cardback-neon .seat-card-back::before {
 .modal-card {
   width: 100%;
   max-width: 440px;
+  max-height: 90dvh;
+  overflow-y: auto;
   background: #101724;
   border: 1px solid rgba(255, 255, 255, 0.16);
   border-radius: 20px;
@@ -2351,6 +2418,34 @@ kbd {
     display: inline-block;
     padding: 1px 4px;
     font-size: 0.62rem;
+  }
+  .seat-top .opponent-slot[data-opp-count="2"] .opponent-card,
+  .seat-top .opponent-slot[data-opp-count="3"] .opponent-card {
+    max-width: 195px;
+    padding: 6px 9px;
+    gap: 5px;
+  }
+  .seat-top .opponent-slot[data-opp-count="3"] .opponent-avatar {
+    width: 30px;
+    height: 30px;
+    font-size: 1.1rem;
+  }
+  .seat-top .opponent-slot[data-opp-count="3"] .opponent-name {
+    font-size: 0.8rem;
+  }
+  .seat-top .opponent-slot[data-opp-count="3"] .opponent-name .tag.bot {
+    display: inline-block;
+    padding: 1px 4px;
+    font-size: 0.62rem;
+  }
+  .seat-top .opponent-slot[data-opp-count="3"] .seat-card-back {
+    width: 24px;
+    height: 35px;
+    margin-left: -12px;
+  }
+  .seat-top .opponent-slot[data-opp-count="3"] .seat-card-back::before {
+    width: 14px;
+    height: 22px;
   }
   .opponent-avatar {
     width: 32px;

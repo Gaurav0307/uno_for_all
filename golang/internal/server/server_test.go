@@ -1235,6 +1235,88 @@ func TestShortTokenNoPanicUnmaskedFrameHostEvictionAndUnoTimers(t *testing.T) {
 	}
 }
 
+func TestSixPlayerBotCustomRoomsAndMatchmaking(t *testing.T) {
+	_, addr := startTestServer(t, Options{})
+
+	solo, _, err := dialTestWS(addr, "SixSoloGo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer solo.close()
+
+	host, _, err := dialTestWS(addr, "SixHostGo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer host.close()
+
+	queueC, _, err := dialTestWS(addr, "SixQueueGo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer queueC.close()
+
+	// 1. 1v5 Robots (6 players)
+	_ = solo.send("create_bot_game", map[string]any{"botCount": 5, "difficulty": "smart"})
+	botState, err := solo.waitFor(func(m map[string]any) bool {
+		if m["type"] != "room_state" {
+			return false
+		}
+		seats, _ := mapField(m, "room")["seats"].([]any)
+		return mapField(m, "room")["status"] == "playing" && len(seats) == 6
+	}, 3*time.Second)
+	if err != nil {
+		t.Fatalf("expected 6-player bot game: %v", err)
+	}
+	players, _ := mapField(botState, "room", "game")["players"].([]any)
+	if len(players) != 6 {
+		t.Fatalf("expected 6 game players, got %d", len(players))
+	}
+
+	// 2. Friend room up to 6 players
+	_ = host.send("create_room", map[string]any{"settings": map[string]any{"maxPlayers": 6, "isPublic": false}})
+	created, err := host.waitFor(func(m map[string]any) bool { return m["type"] == "room_state" }, 3*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mapField(created, "room", "settings")["maxPlayers"] != float64(6) {
+		t.Fatalf("expected maxPlayers=6, got %v", mapField(created, "room", "settings")["maxPlayers"])
+	}
+	for i := 0; i < 5; i++ {
+		_ = host.send("add_bot", map[string]any{"difficulty": "smart"})
+	}
+	_, err = host.waitFor(func(m map[string]any) bool {
+		if m["type"] != "room_state" {
+			return false
+		}
+		seats, _ := mapField(m, "room")["seats"].([]any)
+		return len(seats) == 6
+	}, 3*time.Second)
+	if err != nil {
+		t.Fatalf("expected 6 seats after adding bots: %v", err)
+	}
+
+	// 3. Matchmaking with preferredSize 6 + fill with bots
+	_ = queueC.send("join_matchmaking", map[string]any{"preferredSize": 6})
+	mm, err := queueC.waitFor(func(m map[string]any) bool {
+		return m["type"] == "matchmaking_status" && m["inQueue"] == true
+	}, 3*time.Second)
+	if err != nil || mm["preferredSize"] != float64(6) {
+		t.Fatalf("expected matchmaking preferredSize=6, got %+v err=%v", mm, err)
+	}
+	_ = queueC.send("fill_matchmaking_with_bots", nil)
+	_, err = queueC.waitFor(func(m map[string]any) bool {
+		if m["type"] != "room_state" {
+			return false
+		}
+		seats, _ := mapField(m, "room")["seats"].([]any)
+		return mapField(m, "room")["status"] == "playing" && len(seats) == 6
+	}, 3*time.Second)
+	if err != nil {
+		t.Fatalf("expected 6-player matched room after bot fill: %v", err)
+	}
+}
+
 func dialTestWSWithHello(addr string, helloFields map[string]any) (*testWSClient, map[string]any, error) {
 	conn, err := net.DialTimeout("tcp", addr, 3*time.Second)
 	if err != nil {

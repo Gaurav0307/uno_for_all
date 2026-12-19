@@ -5,7 +5,7 @@ const uno = require('./unoEngine');
 
 const ROOM_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const BOT_NAMES = ['NovaBot', 'PixelBot', 'EchoBot', 'BlazeBot', 'VortexBot', 'ZenBot'];
-const BOT_AVATARS = ['🤖', '🦾', '👾', '🛸'];
+const BOT_AVATARS = ['🤖', '🦾', '👾', '🛸', '🧠'];
 const BOT_DIFFICULTIES = new Set(['smart', 'casual', 'bluffer', 'hoarder']);
 const MAX_ROOMS = 250;
 
@@ -510,7 +510,7 @@ class RoomManager {
         }
         this._leaveCurrentRoom(session);
         this._removeFromQueue(session.token);
-        const botCount = Math.min(3, Math.max(1, Number(msg.botCount) || 3));
+        const botCount = Math.min(5, Math.max(1, Number(msg.botCount) || 3));
         const difficulty = normalizeBotDifficulty(msg.difficulty);
         const room = this._createRoom(
           session,
@@ -674,7 +674,7 @@ class RoomManager {
       case 'join_matchmaking': {
         this._leaveCurrentRoom(session);
         this._removeFromQueue(session.token);
-        const preferredSize = ['2', '3', '4', 2, 3, 4].includes(msg.preferredSize)
+        const preferredSize = ['2', '3', '4', '5', '6', 2, 3, 4, 5, 6].includes(msg.preferredSize)
           ? Number(msg.preferredSize)
           : 'any';
         this.matchQueue.push({
@@ -759,7 +759,7 @@ class RoomManager {
         if (!room || room.status !== 'waiting') return;
         const s = msg.settings || {};
         if (s.maxPlayers !== undefined) {
-          room.settings.maxPlayers = Math.min(4, Math.max(room.seats.length, Math.max(2, Number(s.maxPlayers) || 4)));
+          room.settings.maxPlayers = Math.min(6, Math.max(room.seats.length, Math.max(2, Number(s.maxPlayers) || 4)));
         }
         if (s.startingHandSize !== undefined) {
           room.settings.startingHandSize = Math.min(10, Math.max(5, Number(s.startingHandSize) || 7));
@@ -1009,7 +1009,7 @@ class RoomManager {
       hostId: hostSeat.id,
       status: 'waiting',
       settings: {
-        maxPlayers: Math.min(4, Math.max(2, Number(rawSettings.maxPlayers) || 4)),
+        maxPlayers: Math.min(6, Math.max(2, Number(rawSettings.maxPlayers) || 4)),
         startingHandSize: Math.min(10, Math.max(5, Number(rawSettings.startingHandSize) || 7)),
         stacking: rawSettings.stacking !== undefined ? Boolean(rawSettings.stacking) : true,
         challengeWild4: rawSettings.challengeWild4 !== undefined ? Boolean(rawSettings.challengeWild4) : true,
@@ -1386,7 +1386,7 @@ class RoomManager {
       return s && s.connected && !s.roomId;
     });
 
-    for (const size of [4, 3, 2]) {
+    for (const size of [6, 5, 4, 3, 2]) {
       const candidates = this.matchQueue.filter(
         (q) => q.preferredSize === size || q.preferredSize === 'any'
       );

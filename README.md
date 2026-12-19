@@ -21,8 +21,8 @@ Play live with random players, smart AI bots, or friends via Room ID — complet
 ## ✨ Features
 
 ### 🎮 Game Modes
-- **Random Matchmaking**: Join a live queue by table size (`Any`, `2`, `3`, or `4` players) with an instant **Start Now with Robots** option if you don't want to wait.
-- **Play vs Robots**: Jump straight into a 2–4 player match against `Smart` or `Casual` AI opponents — works both online and **offline**!
+- **Random Matchmaking**: Join a live queue by table size (`Any`, `2`, `3`, `4`, `5`, or `6` players) with an instant **Start Now with Robots** option if you don't want to wait.
+- **Play vs Robots**: Jump straight into a 2–6 player match against `Smart`, `Casual`, `Bluffer`, or `Hoarder` AI opponents — works both online and **offline**!
 - **Play with Friends (Room ID)**: Create private or public rooms with a 6-character Room ID, one-click invite link (`?room=CODE`), host seat management, and a live **Open Public Rooms** browser.
 - **Spectator Mode**: Join an ongoing or full room as a spectator with hidden player hands, live table animations, chat, and a **Take Open Seat** option between rounds.
 

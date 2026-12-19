@@ -455,3 +455,39 @@ func TestFinalCardPenaltyAndStackedWild4Bluff(t *testing.T) {
 		t.Fatalf("challenging stacked Wild+4 should fail: %+v", ch)
 	}
 }
+
+func TestSixPlayerDealReverseAndSevenZero(t *testing.T) {
+	g := CreateGame(makePlayers(6), CreateOptions{StartingHandSize: 10, SevenZero: true}, 1000)
+	if len(g.Players) != 6 {
+		t.Fatalf("expected 6 players, got %d", len(g.Players))
+	}
+	total := len(g.DrawPile) + len(g.DiscardPile)
+	for _, p := range g.Players {
+		if len(p.Hand) != 10 {
+			t.Fatalf("expected 10 starting cards, got %d for %s", len(p.Hand), p.ID)
+		}
+		total += len(p.Hand)
+	}
+	if total != 108 {
+		t.Fatalf("expected 108 total cards, got %d", total)
+	}
+
+	g.DiscardPile = []Card{{ID: "top", Color: "blue", Value: "3"}}
+	g.ActiveColor = "blue"
+	g.CurrentIndex = 0
+	g.Players[0].Hand = []Card{
+		{ID: "rev6", Color: "blue", Value: "reverse"},
+		{ID: "z6", Color: "blue", Value: "0"},
+		{ID: "extra_1", Color: "green", Value: "9"},
+	}
+	for i := 1; i < 6; i++ {
+		g.Players[i].Hand = []Card{{ID: "keep_" + string(rune('1'+i)), Color: "red", Value: string(rune('0' + i))}}
+	}
+	if res := PlayCard(g, "p1", "rev6", "", 1100, PlayOptions{}); !res.OK || g.Direction != -1 || GetCurrentPlayer(g).ID != "p6" {
+		t.Fatalf("expected 6-player reverse to advance to p6, got dir=%d cur=%v", g.Direction, GetCurrentPlayer(g))
+	}
+	g.CurrentIndex = 0
+	if res := PlayCard(g, "p1", "z6", "", 1200, PlayOptions{}); !res.OK || g.Players[0].Hand[0].ID != "keep_2" || g.Players[5].Hand[0].ID != "extra_1" {
+		t.Fatalf("expected 6-player 0 rotation, got p1 hand=%+v p6 hand=%+v", g.Players[0].Hand, g.Players[5].Hand)
+	}
+}
